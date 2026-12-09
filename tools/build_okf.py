@@ -10,6 +10,7 @@ Output:
     faq/<category>.md              one OKF file per FAQ category  (type: faq, verified)
     sources/<type>/<slug>.md       scraped pages, frontmatter normalised to OKF
     sources/<type>/index.md        per-type listing (agent browses these)
+    sources/rosters/donor-wall.json Donor Wall rows for GET /kb/donors
     concepts/                      compiled topic pages — never touched here
 
 Re-runnable: regenerates faq/ and sources/ from scratch, leaves concepts/ alone.
@@ -74,6 +75,9 @@ def main() -> None:
         counts[folder] += 1
     for folder in counts:
         okf.write_folder_index(a.out / "sources" / folder)
+    donors = a.scrape / "rosters" / "donor-wall.json"   # GET /kb/donors reads this
+    if donors.exists():
+        shutil.copy(donors, a.out / "sources" / "rosters" / donors.name)
 
     cats = okf.write_faq(read_faq_xlsx(a.faq), a.out / "faq", a.faq.name)
     okf.write_root_index(a.out)

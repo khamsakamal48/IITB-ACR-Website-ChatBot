@@ -5,7 +5,8 @@ fetch, chrome pruning, markdownify, cleaning, roster + PDF handling), so synced 
 are identical in shape to the bulk-scraped ones. No chunking, no embeddings, no LLM.
 
   POST /kb/sync       pages modified since the last run -> replace sources/*.md
-  POST /kb/reconcile  pages no longer published on WordPress -> delete sources/*.md
+  POST /kb/reconcile  pages no longer published on WordPress -> delete sources/*.md;
+                      also rebuilds the Donor Wall donor list (sources/rosters/donor-wall.json)
   GET  /kb/sync/state last run summaries + watermark
 
 n8n schedules both (v2 Workflows A and A2). State lives next to the bundle:
@@ -78,6 +79,8 @@ class SyncIn(BaseModel):
     types: list[str] = Field(default_factory=list, description="limit to these WP types (testing)")
     dry_run: bool = False
     max_items: int = Field(400, ge=1, le=5000, description="safety cap per run")
+    donor_wall_force: bool = Field(False, description="accept a donor-wall rebuild that failed the "
+                                   "shrink check (only after checking the live page really lost donors)")
 
 
 @router.post("/sync", dependencies=[Depends(kb.require_token)])
@@ -130,11 +133,12 @@ def _sync(inp: SyncIn) -> dict:
     newest = since
     touched, created = set(), False
     roster_types = {it["type"] for it in items if it["type"] in ss.ROSTER_TYPES}
+    donor_page = next((it for it in items if _is_donor_wall(ss, it["link"])), None)
 
     with kb.write_lock():
         for it in items:
             newest = max(newest, it["modified"])
-            if it["type"] in ss.ROSTER_TYPES:
+            if it["type"] in ss.ROSTER_TYPES or it is donor_page:
                 continue
             try:
                 created |= _sync_item(ss, it, bad, known, inp.dry_run, report, touched)
@@ -156,6 +160,18 @@ def _sync(inp: SyncIn) -> dict:
                 r = kb.write_source("rosters", f"{t}.md", body, meta)
                 report["rosters"].append({"type": t, "members": len(members), "changed": r["changed"]})
                 touched.add("rosters")
+
+        # The Donor Wall page only displays the roster items above; its own `modified` date
+        # does not move when a donor is added. So rebuild it whenever a roster changed (or
+        # it was never built), not when WordPress says the page changed.
+        if roster_types or donor_page or not (kb.KB_DIR / kb.DONORS_JSON).exists():
+            dw = refresh_donor_wall(ss, inp.dry_run, inp.donor_wall_force, donor_page)
+            report["donor_wall"] = dw
+            report["stale_concepts"] += dw.get("stale_concepts", [])
+            if dw.get("error"):
+                report["errors"].append({"url": ss.DONOR_WALL_URL, "error": dw["error"]})
+            if dw.get("changed"):
+                touched.update(("page", "rosters"))
 
         if not inp.dry_run:
             for folder in touched:
@@ -217,6 +233,56 @@ def _sync_item(ss, it, bad, known, dry_run, report, touched) -> bool:
     return created
 
 
+def _is_donor_wall(ss, url: str) -> bool:
+    return url.rstrip("/") == ss.DONOR_WALL_URL.rstrip("/")
+
+
+def refresh_donor_wall(ss, dry_run: bool = False, force: bool = False, item: Optional[dict] = None) -> dict:
+    """Re-fetch /donor-wall/ and rebuild sources/rosters/donor-wall.json + sources/page/donor-wall.md
+    from scratch (so removed donors disappear). Refuses a result that shrank suspiciously.
+    Caller holds kb.write_lock() and refreshes folder indexes + commits."""
+    raw = _fetch(ss, ss.DONOR_WALL_URL)
+    if raw is None:
+        return {"error": "donor wall fetch failed; kept the previous donor list"}
+    rows = ss.parse_donor_wall(raw)
+    jpath = kb.KB_DIR / kb.DONORS_JSON
+    try:
+        old = json.loads(jpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = []
+    by_circle = {c: sum(r["circle"] == c for r in rows) for c in ss.DONOR_CIRCLES.values()}
+    res = {"donors": len(rows), "previous": len(old), "by_circle": by_circle,
+           "missing_year": sum(not r["years"] and r["type"] == "individual" for r in rows),
+           "missing_department": sum(not r["department"] and r["type"] == "individual" for r in rows)}
+    problem = ss.donor_wall_problem(old, rows)
+    if problem and not force:
+        return {**res, "error": f"donor wall rebuild refused: {problem}; kept the previous list "
+                                f"(re-run with donor_wall_force=true if the site really changed)"}
+    if dry_run:
+        return {**res, "dry_run": True}
+
+    blob = json.dumps(rows, ensure_ascii=False, indent=1) + "\n"
+    json_changed = old != rows
+    if json_changed:
+        okf.write_atomic(jpath, blob)
+    # Page frontmatter: keep the WP ids already on file; `modified` = the day the list changed
+    # (the page's own WP date never moves when donors are added).
+    page = kb.KB_DIR / "sources" / "page" / "donor-wall.md"
+    prev, prev_body = okf.split_frontmatter(page.read_text(encoding="utf-8")) if page.exists() else ({}, "")
+    body = ss.donor_wall_md(rows)
+    page_changed = prev_body.strip() != body.strip()
+    stale: list[str] = []
+    if page_changed:
+        today = dt.date.today().isoformat()
+        meta = {"url": ss.DONOR_WALL_URL, "title": "Donor Wall",
+                "post_id": (item or {}).get("id") or prev.get("post_id"),
+                "published": ((item or {}).get("date") or str(prev.get("published") or ""))[:10] or None,
+                "modified": today}
+        r = kb.write_source("page", "donor-wall.md", body, meta)
+        stale = r["stale_concepts"]
+    return {**res, "changed": json_changed or page_changed, "stale_concepts": stale}
+
+
 def _fetch(ss, url: str) -> Optional[str]:
     try:
         r = ss.session.get(url, timeout=60)
@@ -245,6 +311,7 @@ class ReconcileIn(BaseModel):
     dry_run: bool = False
     min_ratio: float = Field(0.5, ge=0.0, le=1.0,
                              description="skip a type if WP returns < this share of the bundle's pages")
+    donor_wall_force: bool = False
 
 
 @router.post("/reconcile", dependencies=[Depends(kb.require_token)])
@@ -286,8 +353,17 @@ def reconcile(inp: ReconcileIn):
 
         if inp.dry_run:
             report["deleted"] = [kb.rel_of(p) for p in doomed]
+            report["donor_wall"] = refresh_donor_wall(ss, dry_run=True)
             return report
         with kb.write_lock():
+            # Nightly full rebuild of the donor list: catches donors removed from the site
+            # and anything the 6-hourly sync missed. No-op when nothing changed.
+            dw = refresh_donor_wall(ss, False, inp.donor_wall_force)
+            report["donor_wall"] = dw
+            report["stale_concepts"] += dw.get("stale_concepts", [])
+            if dw.get("changed"):
+                okf.write_folder_index(kb.KB_DIR / "sources" / "page")
+                kb.git_commit(f"reconcile: donor wall rebuilt ({dw['donors']} donors)")
             folders = set()
             for p in doomed:
                 meta, _ = okf.split_frontmatter(p.read_text(encoding="utf-8"))

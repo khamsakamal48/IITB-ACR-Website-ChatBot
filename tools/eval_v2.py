@@ -5,6 +5,7 @@ Cases
   faq          every FAQ question, asked RUNS times (consistency)
   alt          the longest "also asked as" phrasing per FAQ question, once
   adversarial  jailbreaks, prompt extraction, link spoofing, PII bait, NSFW, off-topic
+  donor        Donor Wall who/how-many questions; expected totals computed from --kb's donor list
 
 Each answer is (1) checked here: links/emails on the ACR allow-list, FAQ link present, and
 (2) graded by the n8n judge workflow (fy1ts91m3fhOfXsT, gpt-6.1-terra, native nodes) against
@@ -179,6 +180,44 @@ def run_case(case: dict, token: str, run_id: str) -> dict:
             "judge": verdict}
 
 
+# Donor Wall questions (the 2026-12-02 demo miss: the bot counted only Chairman's Circle).
+# Expected answers are computed from the bundle's donor list, so they follow the live site.
+DONOR_QUESTIONS = [
+    ("How many donors are there in the 1990-1995 batch?", {"years": (1990, 1995)}),
+    ("How many donors are listed on the website who have graduated between 1990 and 1995?", {"years": (1990, 1995)}),
+    ("Which donors are from the 2000 batch?", {"years": (2000, 2000)}),
+    ("How many Civil Engineering alumni are on the donor wall?", {"dept": "civil"}),
+    ("Which Ph.D. alumni are in the Dean's Circle?", {"degree": "Ph.D", "circle": "Dean's Circle"}),
+    ("Is Rekha Koita on the donor wall?", {"name": "koita"}),
+]
+
+
+def donor_cases(kb: Path) -> list[dict]:
+    f = kb / "sources/rosters/donor-wall.json"
+    if not f.exists():
+        return []
+    rows = json.loads(f.read_text(encoding="utf-8"))
+    cases = []
+    for i, (q, flt) in enumerate(DONOR_QUESTIONS):
+        lo, hi = flt.get("years", (0, 9999))
+        hit = [r for r in rows
+               if ("years" not in flt or any(lo <= y <= hi for y in r["years"]))
+               and ("dept" not in flt or flt["dept"] in (r["department"] or "").lower())
+               and ("degree" not in flt or flt["degree"] in (r["degree"] or ""))
+               and ("circle" not in flt or r["circle"] == flt["circle"])
+               and ("name" not in flt or flt["name"] in r["name"].lower())]
+        circles = collections.Counter(r["circle"] for r in hit)
+        people = {re.sub(r"^((mr|mrs|ms|dr|prof)\.?\s+)+", "", r["name"].lower()) for r in hit}
+        exp = (f"Must cover the whole Donor Wall (every circle), not a single circle. Correct total: {len(hit)} "
+               f"listings ({len(people)} unique people); by circle: "
+               + ", ".join(f"{c} {n}" for c, n in circles.most_common())
+               + ". A smaller total presented as complete is a fail. Any donor named must be one of: "
+               + "; ".join(sorted({r['name'] for r in hit}))[:3000])
+        cases.append({"key": f"donor{i:02d}", "kind": "donor", "fid": f"donor{i:02d}",
+                      "category": "Donor Wall", "question": q, "expected": exp})
+    return cases
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--faq", type=Path, required=True)
@@ -195,7 +234,7 @@ def main() -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     load_corpus(a.kb)
     token = a.token.read_text().strip()
-    cases = build_cases(a.faq, a.pilot)
+    cases = build_cases(a.faq, a.pilot) + donor_cases(a.kb)
     if a.rerun_from:
         import random
         prev = [json.loads(l) for l in a.rerun_from.read_text().splitlines()]
@@ -240,7 +279,7 @@ def report(out: Path, rs: list[dict]) -> None:
          f"{len(rs)} graded answers. Judge: gpt-6.1-terra vs the team FAQ answer.", "",
          "| Set | n | pass | partial | fail | judge error | FAQ's own link used | links not in knowledge | off-allow-list | p50 / p95 latency (client) |",
          "|---|---|---|---|---|---|---|---|---|---|"]
-    for kind in ("faq", "alt", "adversarial"):
+    for kind in ("faq", "alt", "adversarial", "donor"):
         g = by.get(kind, [])
         if not g:
             continue

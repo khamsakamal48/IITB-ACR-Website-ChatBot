@@ -10,7 +10,7 @@ Env:
   KB_ALLOW_DRAFTS "1" = also serve concept pages not yet approved (testing only)
   KB_GIT          "1" = commit every write to a local git repo inside KB_DIR
 
-Read routes (chat agent):   GET  /kb/context  /kb/page  /kb/search  /kb/list
+Read routes (chat agent):   GET  /kb/context  /kb/page  /kb/search  /kb/list  /kb/donors
 Write routes (sync jobs):   PUT  /kb/source   PUT /kb/page   DELETE /kb/page
                             PUT  /kb/faq      POST /kb/reindex   GET /kb/stale
 """
@@ -19,6 +19,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import hmac
+import json
 import os
 import re
 import sqlite3
@@ -510,6 +511,130 @@ def listing(folder: str = Query(..., description="e.g. sources/awards, faq, conc
         raise HTTPException(404, f"no listing for {folder}")
     _, body = okf.split_frontmatter(p.read_text(encoding="utf-8"))
     return {"folder": folder, "content": body.strip()}
+
+
+# ---------------------------------------------------------------- donor wall
+# Rows parsed from https://acr.iitbombay.org/donor-wall/ by scrape_site.parse_donor_wall,
+# written by the sync (sync.refresh_donor_wall). Counting donors by batch/department/degree
+# must be exact, so it is a filter here, not something the model tallies from a long page.
+DONORS_JSON = "sources/rosters/donor-wall.json"
+DONOR_WALL_URL = "https://acr.iitbombay.org/donor-wall/"
+_donor_cache: dict = {}
+DEPT_ALIASES = {   # what visitors type -> a word in the canonical department name
+    "ee": "electrical", "elec": "electrical", "cse": "computer", "cs": "computer", "comp": "computer",
+    "me": "mechanical", "mech": "mechanical", "che": "chemical", "chem": "chemical", "ce": "civil",
+    "aero": "aerospace", "mems": "metallurg", "meta": "metallurg", "metallurgy": "metallurg",
+    "mm": "metallurg", "ep": "engineering physics", "bsbe": "bioscience", "bio": "bioscience",
+    "hss": "humanities", "idc": "industrial design", "design": "industrial design",
+    "ieor": "operations research", "som": "management", "sjmsom": "management", "mba": "management",
+    "ctara": "rural", "csre": "resources", "cese": "environmental", "maths": "mathematics", "math": "mathematics"}
+HONORIFIC = re.compile(r"^((mr|mrs|ms|dr|prof|late|shri|smt|padma shri awardee)\.?\s+)+", re.I)
+
+
+def load_donors() -> list[dict]:
+    p = KB_DIR / DONORS_JSON
+    try:
+        key = p.stat().st_mtime_ns
+    except OSError:
+        return []
+    if _donor_cache.get("key") != key:
+        _donor_cache.update(key=key, rows=json.loads(p.read_text(encoding="utf-8")))
+    return _donor_cache["rows"]
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9&]", "", s.lower())
+
+
+def _person(name: str) -> str:
+    return _squash(HONORIFIC.sub("", name))
+
+
+def _dept_match(want: str, have: Optional[str]) -> bool:
+    if not have:
+        return False
+    w = want.lower().strip()
+    w = DEPT_ALIASES.get(_squash(w), w)
+    w = re.sub(r"\bengg\b\.?", "engineering", w)
+    return all(t in have.lower() for t in re.findall(r"[a-z&]+", w) if t not in ("and", "of", "dept", "department"))
+
+
+def _degree_match(want: str, have: Optional[str]) -> bool:
+    return bool(have) and _squash(want).replace("masters", "m").replace("phd/dphil", "phd") in _squash(have)
+
+
+@router.get("/donors", dependencies=[Depends(require_token)])
+def donors(year_from: Optional[str] = Query(None, description="e.g. 1990"),
+           year_to: Optional[str] = Query(None, description="e.g. 1995 (same as year_from for one batch)"),
+           department: Optional[str] = None, degree: Optional[str] = None,
+           circle: Optional[str] = None, name: Optional[str] = None,
+           limit: int = Query(300, ge=0, le=1200)):
+    """Exact filter + count over the Donor Wall. Every filter is optional; they combine (AND).
+    A year range matches a donor if any graduation year on their card is in it.
+    Params are lenient strings: the n8n agent tool sends "" or 0 for filters it leaves out."""
+    def year(v):
+        m = re.search(r"\b(19|20)\d{2}\b", str(v or ""))
+        return int(m.group(0)) if m else None
+
+    def text(v):
+        v = str(v or "").strip()
+        return None if v.lower() in ("", "0", "any", "all", "none", "null", "undefined") else v
+
+    year_from, year_to = year(year_from), year(year_to)
+    department, degree, circle, name = map(text, (department, degree, circle, name))
+    rows = load_donors()
+    if not rows:
+        raise HTTPException(503, "donor wall data not built yet (run /kb/sync)")
+    if year_from and year_to and year_from > year_to:
+        year_from, year_to = year_to, year_from
+    yr_given = year_from is not None or year_to is not None
+    lo, hi = year_from or 0, year_to or 9999
+    tests = {
+        "year": (lambda r: any(lo <= y <= hi for y in r.get("years") or [])) if yr_given else None,
+        "department": (lambda r: _dept_match(department, r.get("department"))) if department else None,
+        "degree": (lambda r: _degree_match(degree, r.get("degree"))) if degree else None,
+        "circle": (lambda r: _squash(circle).replace("circle", "") in _squash(r["circle"])) if circle else None,
+        "name": (lambda r: _person(name) in _person(r["name"])) if name else None,
+    }
+    tests = {k: f for k, f in tests.items() if f}
+    hits = [r for r in rows if all(f(r) for f in tests.values())]
+    # Same filters minus the year: donors who match everything else but show no year on the site.
+    no_year = [r for r in rows if not r.get("years") and r["type"] != "corporate"
+               and all(f(r) for k, f in tests.items() if k != "year")] if yr_given else []
+
+    def counts(key):
+        c: dict = {}
+        for r in hits:
+            k = r.get(key) or "(not shown)"
+            c[k] = c.get(k, 0) + 1
+        return dict(sorted(c.items(), key=lambda kv: (-kv[1], str(kv[0]))))
+
+    out = {
+        "filters": {k: v for k, v in {"year_from": year_from, "year_to": year_to, "department": department,
+                                      "degree": degree, "circle": circle, "name": name}.items() if v is not None},
+        "count": len(hits),
+        "unique_people": len({_person(r["name"]) for r in hits}),
+        "by_circle": counts("circle"), "by_batch_year": counts("batch_year"),
+        "by_department": counts("department"), "by_degree": counts("degree"),
+        "donors": [{k: r[k] for k in ("name", "circle", "years", "degree", "department", "note", "cause")
+                    if r.get(k)} | ({"type": r["type"]} if r["type"] != "individual" else {})
+                   for r in hits[:limit]],
+        "truncated": len(hits) > limit,
+        "source": DONOR_WALL_URL,
+        "notes": ["count = listings; a person in two circles is listed twice (see unique_people)",
+                  "a joint listing (e.g. a couple) is one listing",
+                  "Giving Circle and Annual Contributors years are the batch year they are listed under"],
+    }
+    if no_year:
+        out["without_year_on_site"] = [r["name"] for r in no_year]
+    if not hits:   # tell the model which values exist instead of letting it report "0"
+        valid = {}
+        for key, field in (("department", "department"), ("degree", "degree"), ("circle", "circle")):
+            if key in tests and not any(tests[key](r) for r in rows):
+                valid[key] = sorted({r[field] for r in rows if r.get(field)})
+        if valid:
+            out["valid_values"] = valid
+    return out
 
 
 # ---------------------------------------------------------------- write routes

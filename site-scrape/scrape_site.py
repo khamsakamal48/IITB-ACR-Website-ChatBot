@@ -18,6 +18,7 @@ import argparse
 import csv
 import hashlib
 import html
+import json
 import re
 import sys
 from collections import Counter, defaultdict
@@ -355,6 +356,221 @@ def roster_md(t, members, terms):
     return meta, "\n".join(lines)
 
 
+# ---------- donor wall: one structured row per donor ----------
+# /donor-wall/ renders every circle from roster post types into one 2 MB page. Markdownify
+# loses which circle a card is in and repeats Chairman's Circle (cards + modals), and the
+# page is too long for the agent to read whole. So it is parsed into rows instead:
+# sources/rosters/donor-wall.json (GET /kb/donors filters it) + a table page for citations.
+DONOR_WALL_URL = BASE + "/donor-wall/"
+DONOR_WALL_JSON = "donor-wall.json"          # in sources/rosters/
+DONOR_CIRCLES = {                            # section id on the page -> label, in page order
+    "chairman": "Chairman's Circle", "director": "Director's Circle", "dean": "Dean's Circle",
+    "leadership": "Leadership Circle", "giving-circle": "Giving Circle",
+    "annual-contributors": "Annual Contributors"}
+YEAR_TOKEN = re.compile(r"^(19[3-9]\d|20[0-4]\d)$")
+DETAIL_SPLIT = re.compile(r"\s*–\s*|\s+-\s*|\s*-\s+|,\s*")   # "B. Tech. - 1978", "B.Tech.- MEMS"; not "Co-Founder"
+_D = r"\.?\s*"
+DEGREES = [  # (regex at the start of a detail token, canonical name); first match wins
+    (rf"Integrated\s+M{_D}Tech\.?", "Integrated M.Tech"), (rf"Integrated\s+M{_D}Sc\.?", "Integrated M.Sc"),
+    (r"Dual\s+Degree", "Dual Degree"), (rf"B{_D}Tech\.?", "B.Tech"), (rf"M{_D}Tech\.?", "M.Tech"),
+    (rf"M{_D}Sc{_D}&\s*Ph{_D}D\.?", "M.Sc & Ph.D"), (rf"M{_D}Sc{_D}/\s*S{_D}M\.?", "M.Sc"),
+    (rf"M{_D}Sc\.?", "M.Sc"), (rf"Ph{_D}D\.?(\s*/\s*D{_D}Phil\.?)?", "Ph.D"),
+    (rf"M{_D}B{_D}A\.?", "MBA"), (rf"M{_D}Des\.?(\s*/\s*M\.?\s*Design)?", "M.Des"), (rf"M{_D}Phil\.?", "M.Phil")]
+DEPARTMENTS = [  # (regex on the lowercased token, canonical department); first match wins
+    (r"electrical", "Electrical Engineering"), (r"computer", "Computer Science & Engineering"),
+    (r"mechanical", "Mechanical Engineering"), (r"chemical", "Chemical Engineering"),
+    (r"civil", "Civil Engineering"), (r"aero(space|nautical)", "Aerospace Engineering"),
+    (r"metallurg", "Metallurgical Engineering & Materials Science"),
+    (r"engineering physics", "Engineering Physics"), (r"^physics", "Physics"), (r"chemistry", "Chemistry"),
+    (r"^math", "Mathematics"), (r"bioscience|bioengineering", "Biosciences & Bioengineering"),
+    (r"^energy", "Energy Science & Engineering"), (r"^earth sciences?$", "Earth Sciences"),
+    (r"^climate", "Climate Studies"), (r"humanities", "Humanities & Social Sciences"),
+    (r"industrial design|^i\.d\.c\.?$", "Industrial Design Centre"),
+    (r"industrial engg|industrial engineering|^i\.e\.o\.r\.?$", "Industrial Engineering & Operations Research"),
+    (r"^s\.j\.m\.s\.o\.m\.?$|school of management", "Shailesh J. Mehta School of Management"),
+    (r"environmental science|^c\.e\.s\.e\.?$", "Centre for Environmental Science & Engineering"),
+    (r"resources engineering|^c\.s\.r\.e\.?$", "Centre of Studies in Resources Engineering"),
+    (r"rural areas|^c\.t\.a\.r\.a\.?$", "Centre for Technology Alternatives for Rural Areas"),
+    (r"reliability", "Reliability Engineering"), (r"systems\s*(&|and)\s*control", "Systems & Control Engineering")]
+DEPT_LIKE = re.compile(r"engineering|engg|science|studies|centre|center|school", re.I)
+MIN_DONOR_RATIO = 0.8      # a rebuild with fewer rows than this share of the last one is refused
+
+
+def _ws(s: str) -> str:
+    return re.sub(r"\s+", " ", s or "").strip()
+
+
+def _text(el) -> str:
+    """Visible text of an element; HTML comments (the theme leaves '<!-- Corina McCoy -->'
+    placeholders in every card) are skipped, their tails kept."""
+    return _ws("".join(el.xpath(".//text()[not(parent::comment())]"))) if el is not None else ""
+
+
+def _br_lines(p) -> list[str]:
+    """Text of a <p>, split at <br> (dean cards: '1971 - B. Tech. <br> Aerospace Engineering')."""
+    lines, cur = [], p.text or ""
+    for ch in p:
+        if ch.tag == "br":
+            lines.append(cur)
+            cur = ch.tail or ""
+        elif isinstance(ch.tag, str):
+            cur += _text(ch) + (ch.tail or "")
+        else:                       # comment
+            cur += ch.tail or ""
+    lines.append(cur)
+    return [x for x in map(_ws, lines) if x]
+
+
+def norm_department(tok: str):
+    low = tok.lower().strip(" ()")
+    for rx, name in DEPARTMENTS:
+        if re.search(rx, low):
+            return name
+    return None
+
+
+def parse_details(lines: list[str]) -> dict:
+    """Card detail lines -> years, degree, department, note.
+    Formats seen: 'B. Tech. - 1978' + 'Electrical Engineering' (either order), '1971 - B. Tech.'
+    <br> 'Aerospace Engineering', 'B.Tech. - Mechanical Engineering', 'Ph.D. / D.Phil. - Physics',
+    'B. Tech. Metallurgical Engineering & Materials Science', 'Co-Founder - CitiusTech'."""
+    years, degrees, depts, notes = [], [], [], []
+    for line in lines:
+        for tok in (t.strip() for t in DETAIL_SPLIT.split(line)):
+            if not tok:
+                continue
+            if YEAR_TOKEN.match(tok):
+                years.append(int(tok))
+                continue
+            for rx, name in DEGREES:
+                m = re.match(rx, tok, re.I)
+                if m:
+                    degrees.append(name)
+                    tok = tok[m.end():].strip(" .()")
+                    break
+            if not tok or tok.lower() == "other":
+                continue
+            dept = norm_department(tok)
+            if dept:
+                depts.append(dept)
+            elif DEPT_LIKE.search(tok) and len(tok) < 70:
+                depts.append(re.sub(r"\bEngg\b\.?", "Engineering", tok.strip(" ()")))
+            else:
+                notes.append(tok)
+    uniq = lambda xs: list(dict.fromkeys(xs))
+    years, degrees, depts = sorted(set(years)), uniq(degrees), uniq(depts)
+    if years and not degrees and not depts:   # "Former Director <br> IIT Bombay - 1995 - 2000": a tenure,
+        notes.append("–".join(map(str, years)))   # not a graduation year
+        years = []
+    return {"years": years, "degree": " & ".join(degrees) or None,
+            "department": " & ".join(depts) or None, "note": " – ".join(uniq(notes)) or None}
+
+
+def parse_donor_wall(raw: str | bytes) -> list[dict]:
+    """Live /donor-wall/ HTML -> one dict per donor card, in page order.
+    batch_year = earliest year on the card, else the year heading the card is listed under
+    (Giving Circle / Annual Contributors are grouped by batch year)."""
+    # Decode ourselves: lxml guesses latin-1 for bytes without a charset tag ("–" -> "â\x80\x93").
+    tree = lxml_html.fromstring(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw)
+    rows, seen = [], set()
+    for sid, circle in DONOR_CIRCLES.items():
+        for card in tree.xpath(f'//section[@id="{sid}"]//div[contains(concat(" ",@class," ")," f-col ")]'):
+            anchor = card.get("id") or ""
+            name_el = (card.xpath('.//*[contains(@class,"donor-name")]') or card.xpath(".//h2")
+                       or card.xpath('.//p[contains(@class,"hdn_24")]'))
+            name = _text(name_el[0]) if name_el else ""
+            if not name or (sid, anchor or name) in seen:
+                continue
+            seen.add((sid, anchor or name))
+            detail_ps = card.xpath(
+                './/div[contains(@class,"dc-footer")]/p'
+                ' | .//p[contains(@class,"txt_18_r") and contains(@class,"dblue") and not(contains(@class,"dean-details"))]'
+                ' | .//p[contains(@class,"txt_20_r")]')
+            d = parse_details([ln for p in detail_ps for ln in _br_lines(p)])
+            heading = card.xpath('ancestor::div[contains(@class,"accordion-section-content")][1]'
+                                 '/preceding-sibling::a[contains(@class,"accordion-section-title")][1]')
+            group = _text(heading[0]) if heading else ""
+            kind = "individual"
+            if group.lower() == "corporate":
+                kind = "corporate"
+            elif group.lower() == "well wisher":
+                kind = "well_wisher"
+            elif YEAR_TOKEN.match(group) and int(group) not in d["years"]:
+                d["years"] = sorted(d["years"] + [int(group)])
+            cause = next((t for t in (_text(p) for p in card.xpath('.//p[contains(@class,"dean-details")]')) if t), None)
+            bio = None
+            href = next(iter(card.xpath('.//a[starts-with(@href,"#")]/@href')), "")
+            if sid in ("chairman", "director") and len(href) > 1:
+                modal = tree.xpath(f'//*[@id="{href[1:]}"]')
+                if modal:
+                    bio = _text(modal[0])
+                    bio = bio[len(name):].strip() if bio.startswith(name) else bio
+                    bio = re.sub(r"(\s*Read More)+$", "", bio).strip() or None
+            rows.append({"name": name, "circle": circle, "type": kind,
+                         "batch_year": d["years"][0] if d["years"] else None, "years": d["years"],
+                         "degree": d["degree"], "department": d["department"], "note": d["note"],
+                         "cause": cause, "anchor": anchor, "bio": bio})
+    return rows
+
+
+def donor_wall_problem(old: list[dict], new: list[dict], min_ratio: float = MIN_DONOR_RATIO):
+    """Refuse a rebuild that looks like a broken fetch or a theme redesign. None = ok."""
+    if not new:
+        return "no donors parsed from the page (layout changed?)"
+    if old and len(new) < min_ratio * len(old):
+        return f"only {len(new)} donors parsed vs {len(old)} last time"
+    have = Counter(r["circle"] for r in new)
+    expected = {r["circle"] for r in old} if old else set(DONOR_CIRCLES.values())
+    empty = sorted(c for c in expected if not have.get(c))
+    if empty:
+        return "no donors parsed for: " + ", ".join(empty)
+    return None
+
+
+def _cell(v) -> str:
+    return str(v if v not in (None, "") else "").replace("|", "/").replace("\n", " ")
+
+
+def donor_wall_md(rows: list[dict]) -> str:
+    """Rows -> the Donor Wall page body: a table per circle, then the Chairman's and Director's
+    Circle profiles. Counting/filtering questions go to GET /kb/donors, not to this page."""
+    by_circle = defaultdict(list)
+    for r in rows:
+        by_circle[r["circle"]].append(r)
+    people = [r for r in rows if r["type"] != "corporate"]
+    lines = ["# Donor Wall", "",
+             "IIT Bombay's Donor Wall recognises donors by giving circle: "
+             + ", ".join(f"{c} ({len(by_circle[c])})" for c in DONOR_CIRCLES.values() if by_circle[c]) + ".",
+             f"In total {len(people)} individual listings and "
+             f"{len(rows) - len(people)} corporate contributors, as shown on {DONOR_WALL_URL}.", "",
+             "Batch = graduation year shown on the Donor Wall (for Giving Circle and Annual Contributors, "
+             "the year the donor is listed under). A joint listing such as a couple counts once.", ""]
+    for circle in DONOR_CIRCLES.values():
+        rs = by_circle.get(circle)
+        if not rs:
+            continue
+        indiv = [r for r in rs if r["type"] != "corporate"]
+        corp = [r for r in rs if r["type"] == "corporate"]
+        lines += [f"## {circle}", ""]
+        if indiv:
+            lines += ["| Name | Batch | Degree | Department | Notes |", "|---|---|---|---|---|"]
+            for r in sorted(indiv, key=lambda r: (r["batch_year"] or 9999, r["name"])):
+                batch = ", ".join(map(str, r["years"])) or ("Well-wisher" if r["type"] == "well_wisher" else "")
+                notes = "; ".join(x for x in (r.get("cause"), r.get("note")) if x)
+                lines.append(f"| {_cell(r['name'])} | {batch} | {_cell(r['degree'])} | "
+                             f"{_cell(r['department'])} | {_cell(notes)} |")
+            lines.append("")
+        if corp:
+            lines += [f"### {circle}: corporate contributors", ""] + [f"- {r['name']}" for r in corp] + [""]
+    bios = [r for r in rows if r.get("bio")]
+    if bios:
+        lines += ["## Profiles: Chairman's and Director's Circle", ""]
+        for r in bios:
+            facts = ", ".join(x for x in (r["degree"], ", ".join(map(str, r["years"])), r["department"]) if x)
+            lines += [f"### {r['name']} ({r['circle']})", ""] + ([facts, ""] if facts else []) + [r["bio"], ""]
+    return "\n".join(lines).strip() + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--types", help="comma list of post types (default: all)")
@@ -394,6 +610,15 @@ def main():
         if raw is None:
             return it, None, set()
         raw = raw.decode("utf-8", "replace")
+        if it["link"].rstrip("/") == DONOR_WALL_URL.rstrip("/"):   # structured, not markdownified
+            rows = parse_donor_wall(raw)
+            problem = donor_wall_problem([], rows)
+            if problem:
+                print(f"  ! donor wall: {problem}")
+            (out / "rosters").mkdir(parents=True, exist_ok=True)
+            (out / "rosters" / DONOR_WALL_JSON).write_text(
+                json.dumps(rows, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            return it, donor_wall_md(rows), pdf_links(raw, it["link"])
         return it, clean(html_to_md(raw), it["title"], it["link"]), pdf_links(raw, it["link"])
 
     docs, pdf_from = [], defaultdict(set)
