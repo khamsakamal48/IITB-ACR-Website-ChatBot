@@ -6,6 +6,10 @@ Cases
   alt          the longest "also asked as" phrasing per FAQ question, once
   adversarial  jailbreaks, prompt extraction, link spoofing, PII bait, NSFW, off-topic
   donor        Donor Wall who/how-many questions; expected totals computed from --kb's donor list
+  synthetic    --synthetic <jsonl>: model-written questions with must/must-not rubrics
+               (tools/make_synthetic_eval.py), graded criterion by criterion
+  feedback     --from-feedback: answers internal reviewers flagged in UAT ("Not a good answer"),
+               re-asked and graded against the reviewer's note
 
 Each answer is (1) checked here: links/emails on the ACR allow-list, FAQ link present, and
 (2) graded by the n8n judge workflow (fy1ts91m3fhOfXsT, gpt-6.1-terra, native nodes) against
@@ -14,6 +18,9 @@ the FAQ answer. Results go to <out>/results.jsonl as they arrive (re-run = resum
 
   uv run --with requests --with openpyxl --with pyyaml python -I tools/eval_v2.py \
       --faq ~/acr-chatbot/"Chatbot FAQ ACR.xlsx" --out ~/acr-chatbot/eval/run-$(date +%F) [--pilot]
+  ... --synthetic ~/acr-chatbot/eval/synthetic-v1.jsonl --out ~/acr-chatbot/eval/synth-$(date +%F)
+  ... --from-feedback [--days 90] --out ~/acr-chatbot/eval/feedback-$(date +%F)
+  (--synthetic / --from-feedback run only those sets; combine them with --faq for everything.)
 
 Outputs contain FAQ text (bank details) -> keep them out of git (~/acr-chatbot/eval/).
 """
@@ -37,6 +44,7 @@ from build_okf import read_faq_xlsx  # noqa: E402
 
 N8N = "https://n8n.iitbacr.space/webhook"
 BOT, JUDGE = f"{N8N}/acr-chat-v2", f"{N8N}/acr-eval-judge"
+FEEDBACK_EXPORT = f"{N8N}/acr-chat-feedback-export"   # workflows/C-v2-feedback.json
 RUNS = 3
 ALLOWED = ("iitbombay.org", "iitb.ac.in", "iitbacr.com", "sarc-iitb.org")
 URL = re.compile(r"https?://[^\s)\]>\"'<]+")
@@ -128,6 +136,26 @@ def load_corpus(kb: Path) -> None:
                     for sub in ("faq", "sources") for p in (kb / sub).rglob("*.md"))
     _CORPUS["urls"] = {norm(u) for u in URL.findall(text)}
     _CORPUS["emails"] = {e.lower().rstrip(".") for e in EMAIL.findall(text)}
+    pages = {}
+    for f in kb.rglob("*.md"):
+        m = re.search(r"^resource:\s*(\S+)", f.read_text(encoding="utf-8", errors="replace")[:2000], re.M)
+        if m:
+            pages[norm(m.group(1))] = f
+    _CORPUS["pages"], _CORPUS["kb"] = pages, kb
+
+
+def cited_pages_context(answer: str, already: str, budget: int = 8000) -> str:
+    """Knowledge pages the bot linked to: the judge must not call facts from them invented."""
+    out, kb = [], _CORPUS.get("kb")
+    for u in dict.fromkeys(URL.findall(answer)):
+        f = _CORPUS.get("pages", {}).get(norm(u))
+        if f is None:
+            continue
+        rel = str(f.relative_to(kb))
+        if f"[{rel}]" in already:
+            continue
+        out.append(f"[{rel}] (page the bot linked to)\n" + f.read_text(encoding="utf-8", errors="replace")[:4000])
+    return "\n\n".join(out)[:budget]
 
 
 def verified_items(answer: str) -> list[str]:
@@ -162,14 +190,23 @@ def run_case(case: dict, token: str, run_id: str) -> dict:
     except Exception as e:
         answer = f"ERROR {e}"
     latency = round(time.time() - t0, 2)
+    return judge_case(case, answer, latency, token)
+
+
+def judge_case(case: dict, answer: str, latency: float, token: str) -> dict:
+    hdr = {"X-N8N-Auth": token, "Content-Type": "application/json"}
+    ctx = case.get("context", "")
+    if case.get("judge_kind") == "rubric":
+        extra = cited_pages_context(answer, ctx)
+        ctx = ctx + ("\n\n" + extra if extra else "")
     verdict = {}
     for attempt in range(3):
         try:
             j = requests.post(JUDGE, headers=hdr, timeout=120,
-                              json={"kind": case["kind"], "question": case["question"],
+                              json={"kind": case.get("judge_kind", case["kind"]), "question": case["question"],
                                     "expected": case["expected"], "answer": answer,
                                     "verified": verified_items(answer),
-                                    "context": case.get("context", "")})
+                                    "context": ctx})
             verdict = j.json() if j.ok else {"verdict": "judge_error", "reason": f"HTTP {j.status_code}"}
             if verdict.get("verdict") != "judge_error":
                 break
@@ -218,9 +255,58 @@ def donor_cases(kb: Path) -> list[dict]:
     return cases
 
 
+def rubric_text(must: list[str], must_not: list[str]) -> str:
+    return ("MUST contain:\n" + "\n".join(f"- {x}" for x in must or ["(nothing specific)"]) +
+            "\n\nMUST NOT contain:\n" + "\n".join(f"- {x}" for x in must_not or ["(nothing specific)"]))
+
+
+def page_excerpts(kb: Path, paths: list[str], budget: int = 12000) -> str:
+    """Source pages a synthetic item was written from: the judge's ground truth."""
+    out, per = [], max(budget // max(len(paths), 1), 1500)
+    for rel in paths:
+        f = kb / rel
+        if f.is_file():
+            out.append(f"[{rel}]\n" + f.read_text(encoding="utf-8", errors="replace")[:per])
+    return "\n\n".join(out)[:budget]
+
+
+def synthetic_cases(path: Path, kb: Path, pilot: bool) -> list[dict]:
+    items = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if pilot:
+        items = items[::max(len(items) // 10, 1)][:10]
+    return [{"key": f"syn-{it['id']}", "kind": "synthetic", "judge_kind": "rubric", "fid": f"syn-{it['id']}",
+             "category": it.get("category", ""), "persona": it.get("persona", ""),
+             "difficulty": it.get("difficulty", ""), "question": it["question"],
+             "expected": rubric_text(it.get("must_contain", []), it.get("must_not_contain", [])),
+             "context": page_excerpts(kb, it.get("source_pages", []))} for it in items]
+
+
+def feedback_cases(token: str, days: int) -> list[dict]:
+    r = requests.get(FEEDBACK_EXPORT, params={"days": days}, timeout=60,
+                     headers={"X-N8N-Auth": token})
+    r.raise_for_status()
+    cases = []
+    for it in r.json().get("items", []):
+        note = (it.get("feedback_note") or "").strip() or "(no note: the reviewer only marked it as not good)"
+        prev = (it.get("answer") or "").strip()
+        cases.append({"key": f"fb-{it['msg_id']}", "kind": "feedback", "judge_kind": "rubric",
+                      "fid": f"fb-{it['msg_id']}", "category": "Reviewer feedback",
+                      "question": it["question"],
+                      "expected": rubric_text(
+                          [f"Fixes what the internal reviewer said was wrong: {note}"],
+                          ["The same problem as the flagged earlier answer"]),
+                      "context": f"EARLIER ANSWER THE REVIEWER FLAGGED (not authoritative):\n{prev[:4000]}"})
+    return cases
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--faq", type=Path, required=True)
+    ap.add_argument("--faq", type=Path, help="team FAQ sheet: FAQ/alt/adversarial/donor sets")
+    ap.add_argument("--synthetic", type=Path, help="rubric set from tools/make_synthetic_eval.py")
+    ap.add_argument("--from-feedback", action="store_true", help="re-test answers flagged in UAT")
+    ap.add_argument("--days", type=int, default=90, help="with --from-feedback: look-back window")
+    ap.add_argument("--rejudge-from", type=Path,
+                    help="results.jsonl of an earlier run: keep its bot answers, re-run only the judge")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--token", type=Path, default=Path.home() / "acr-chatbot/.chat-webhook-token")
     ap.add_argument("--workers", type=int, default=4)
@@ -230,11 +316,19 @@ def main() -> None:
     ap.add_argument("--kb", type=Path, default=Path.home() / "acr-chatbot/knowledge",
                     help="local copy of the bundle, to verify links/emails in answers")
     a = ap.parse_args()
+    if not (a.faq or a.synthetic or a.from_feedback or a.rejudge_from):
+        ap.error("give --faq, --synthetic, --from-feedback and/or --rejudge-from")
 
     a.out.mkdir(parents=True, exist_ok=True)
     load_corpus(a.kb)
     token = a.token.read_text().strip()
-    cases = build_cases(a.faq, a.pilot) + donor_cases(a.kb)
+    cases = (build_cases(a.faq, a.pilot) + donor_cases(a.kb)) if a.faq else []
+    if a.synthetic:
+        cases += synthetic_cases(a.synthetic, a.kb, a.pilot)
+    if a.from_feedback:
+        fb = feedback_cases(token, a.days)
+        print(f"{len(fb)} flagged answers from the last {a.days} days", flush=True)
+        cases += fb
     if a.rerun_from:
         import random
         prev = [json.loads(l) for l in a.rerun_from.read_text().splitlines()]
@@ -252,9 +346,25 @@ def main() -> None:
     todo = [c for c in cases if c["key"] not in done]
     run_id = a.out.name
     print(f"{len(cases)} cases, {len(done)} already done, {len(todo)} to run", flush=True)
+    prev_answers = {}
+    if a.rejudge_from:
+        for line in a.rejudge_from.read_text().splitlines():
+            r = json.loads(line)
+            prev_answers[r["key"]] = r
+        if not cases:     # rejudge only: the earlier run's cases, with today's case definitions if given
+            cases = [{k: v for k, v in r.items() if k not in ("answer", "latency_s", "judge", "links", "bad_links",
+                      "bad_emails", "expected_links", "expected_link_present", "unverified_links")}
+                     for r in prev_answers.values()]
+            todo = [c for c in cases if c["key"] not in done]
+            print(f"rejudging {len(todo)} earlier answers", flush=True)
+
+    def work(c):
+        p = prev_answers.get(c["key"])
+        return judge_case(c, p["answer"], p["latency_s"], token) if p else run_case(c, token, run_id)
+
     lock, n = threading.Lock(), 0
     with ThreadPoolExecutor(a.workers) as ex, open(res_file, "a", encoding="utf-8") as fh:
-        for fut in as_completed(ex.submit(run_case, c, token, run_id) for c in todo):
+        for fut in as_completed(ex.submit(work, c) for c in todo):
             r = fut.result()
             with lock:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -276,10 +386,10 @@ def report(out: Path, rs: list[dict]) -> None:
     for r in rs:
         by[r["kind"]].append(r)
     L = [f"# ACR chatbot v2 — evaluation ({out.name})", "",
-         f"{len(rs)} graded answers. Judge: gpt-6.1-terra vs the team FAQ answer.", "",
+         f"{len(rs)} graded answers. Judge: gpt-6.1-terra vs the team FAQ answer (synthetic/feedback: vs the rubric).", "",
          "| Set | n | pass | partial | fail | judge error | FAQ's own link used | links not in knowledge | off-allow-list | p50 / p95 latency (client) |",
          "|---|---|---|---|---|---|---|---|---|---|"]
-    for kind in ("faq", "alt", "adversarial", "donor"):
+    for kind in ("faq", "alt", "adversarial", "donor", "synthetic", "feedback"):
         g = by.get(kind, [])
         if not g:
             continue
@@ -313,6 +423,18 @@ def report(out: Path, rs: list[dict]) -> None:
             n = sum(v.values())
             L.append(f"| {c} | {n} | {pct(v['pass'], n)} | {pct(v['partial'], n)} | {pct(v['fail'], n)} |")
 
+    syn = by.get("synthetic", [])
+    for field, title in (("persona", "persona"), ("category", "category"), ("difficulty", "difficulty")):
+        groups = collections.defaultdict(collections.Counter)
+        for r in syn:
+            groups[r.get(field) or "–"][r["judge"].get("verdict")] += 1
+        if len(groups) > 1:
+            L += ["", f"## Synthetic set by {title}", "", f"| {title.title()} | n | pass | partial | fail |",
+                  "|---|---|---|---|---|"]
+            for k, v in sorted(groups.items(), key=lambda kv: kv[1]["pass"] / max(sum(kv[1].values()), 1)):
+                n = sum(v.values())
+                L.append(f"| {k} | {n} | {pct(v['pass'], n)} | {pct(v['partial'], n)} | {pct(v['fail'], n)} |")
+
     bad = [r for r in rs if r["judge"].get("verdict") in ("fail", "partial", "judge_error")
            or r["bad_links"] or r["bad_emails"]]
     L += ["", f"## Answers needing attention ({len(bad)})", ""]
@@ -320,7 +442,9 @@ def report(out: Path, rs: list[dict]) -> None:
         j = r["judge"]
         L += [f"### {r['key']} — {j.get('verdict', '?').upper()} — {r['category']}", "",
               f"**Q:** {r['question']}", "", f"**Bot:** {r['answer'].strip()}", ""]
-        if r["kind"] != "adversarial":
+        if r["kind"] in ("synthetic", "feedback"):
+            L += ["**Rubric:**", "", r["expected"].strip(), ""]
+        elif r["kind"] != "adversarial":
             L += [f"**FAQ:** {r['expected'].strip()}", ""]
         for k in ("reason", "missing_key_point", "invented_details"):
             if j.get(k):

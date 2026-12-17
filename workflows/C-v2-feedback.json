@@ -1,0 +1,348 @@
+{
+  "name": "ACR Chat v2 — answer feedback",
+  "nodes": [
+    {
+      "id": "fb-webhook",
+      "name": "Feedback Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -600,
+        0
+      ],
+      "webhookId": "3b8f2c7e-1d4a-4e9b-a6c5-9e0f7d2b1a84",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "18HABdiT6BevZo2H",
+          "name": "ACR Chat v2 Webhook (BravesChat)"
+        }
+      },
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "acr-chat-feedback",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "fb-prepare",
+      "name": "Prepare Feedback",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -380,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1",
+              "name": "msgId",
+              "type": "string",
+              "value": "={{ String($json.body?.msgId ?? '').trim().slice(0, 40) }}"
+            },
+            {
+              "id": "f2",
+              "name": "sessionId",
+              "type": "string",
+              "value": "={{ String($json.body?.sessionId ?? '').trim().slice(0, 100) }}"
+            },
+            {
+              "id": "f3",
+              "name": "rating",
+              "type": "number",
+              "value": "={{ Number($json.body?.rating ?? -1) }}"
+            },
+            {
+              "id": "f4",
+              "name": "note",
+              "type": "string",
+              "value": "={{ String($json.body?.note ?? '').trim().slice(0, 1000) }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fb-valid",
+      "name": "Valid Feedback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -160,
+        0
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "v1",
+              "leftValue": "={{ $json.msgId }}",
+              "rightValue": "^[0-9]+$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            },
+            {
+              "id": "v2",
+              "leftValue": "={{ $json.sessionId }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "v3",
+              "leftValue": "={{ $json.rating }}",
+              "rightValue": -1,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fb-save",
+      "name": "Save Feedback",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        60,
+        -100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "0ZOm9jEUO1M7PyKG",
+          "name": "ACR Chatbot (local Postgres)"
+        }
+      },
+      "alwaysOutputData": true,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE chat_logs SET feedback = $3, feedback_note = NULLIF($4, ''), feedback_at = now() WHERE msg_id = $1 AND session_id = $2 RETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [ $json.msgId, $json.sessionId, $json.rating, $json.note ] }}"
+        }
+      }
+    },
+    {
+      "id": "fb-ok",
+      "name": "Respond: Saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        280,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: $json.id !== undefined } }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "fb-bad",
+      "name": "Respond: Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        60,
+        100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'invalid feedback' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "ex-webhook",
+      "name": "Export Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -600,
+        320
+      ],
+      "webhookId": "5e1a9d3c-7b2f-4c8e-9d6a-2f4b8c1e0a97",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "18HABdiT6BevZo2H",
+          "name": "ACR Chat v2 Webhook (BravesChat)"
+        }
+      },
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "acr-chat-feedback-export",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "ex-query",
+      "name": "Flagged Answers",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -380,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "0ZOm9jEUO1M7PyKG",
+          "name": "ACR Chatbot (local Postgres)"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT msg_id, ts, question, answer, feedback_note, feedback_at, pages_read, model, kb_version FROM chat_logs WHERE feedback = -1 AND session_id NOT LIKE 'eval-%' AND feedback_at > now() - ($1 || ' days')::interval ORDER BY feedback_at;",
+        "options": {
+          "queryReplacement": "={{ [ String(Math.min(Math.max(parseInt($json.query?.days ?? '90', 10) || 90, 1), 365)) ] }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "ex-agg",
+      "name": "Collect",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        320
+      ],
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "items",
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "ex-respond",
+      "name": "Respond: Export",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        60,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { items: ($json.items || []).filter(i => i.msg_id) } }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Feedback Webhook": {
+      "main": [
+        [
+          {
+            "node": "Prepare Feedback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Feedback": {
+      "main": [
+        [
+          {
+            "node": "Valid Feedback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Feedback?": {
+      "main": [
+        [
+          {
+            "node": "Save Feedback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Feedback": {
+      "main": [
+        [
+          {
+            "node": "Respond: Saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export Webhook": {
+      "main": [
+        [
+          {
+            "node": "Flagged Answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flagged Answers": {
+      "main": [
+        [
+          {
+            "node": "Collect",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect": {
+      "main": [
+        [
+          {
+            "node": "Respond: Export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  }
+}

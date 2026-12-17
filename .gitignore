@@ -22,3 +22,6 @@ __pycache__/
 .env
 /data/
 /backups/
+
+# Eval dashboard data (bot answers + rubric text from KB)
+/eval-dashboard/

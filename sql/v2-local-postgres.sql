@@ -64,8 +64,12 @@ CREATE TABLE IF NOT EXISTS chat_logs (
   latency_ms   int,
   model        text,
   kb_version   text,
-  feedback     smallint               -- reserved: +1 / -1 from widget later
+  feedback     smallint,              -- -1 = flagged by an internal reviewer (sql/v2-feedback.sql)
+  msg_id       text,                  -- n8n execution id returned to the widget
+  feedback_note text,
+  feedback_at  timestamptz
 );
+CREATE UNIQUE INDEX IF NOT EXISTS chat_logs_msg_id ON chat_logs (msg_id) WHERE msg_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS chat_logs_session_ts ON chat_logs (session_id, ts DESC);
 CREATE INDEX IF NOT EXISTS chat_logs_ts ON chat_logs (ts DESC);
 COMMENT ON TABLE chat_logs IS
