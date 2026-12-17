@@ -291,8 +291,7 @@ def main() -> None:
         "Work through the **incomplete** answers (the largest group) by question type: "
         "multi-part questions, long pages, lists.",
         "ACR team decisions: approve the 52 topic pages and resolve FAQ-vs-website conflicts "
-        "(e.g. recurring-gift minimum, receipt timing, hostel naming). A short checklist has been "
-        "prepared separately.",
+        "(e.g. recurring-gift minimum, receipt timing, hostel naming).",
         "Go-live once the benchmark shows few wrong answers and the team's flagged answers are fixed.",
     ], "List Number")
 
