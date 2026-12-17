@@ -307,6 +307,28 @@ def _add_pdf(ss, url: str, page_url: str) -> Optional[dict]:
     return {"path": res["path"], "from": page_url}
 
 
+MAX_CONFIRM = 25          # more missing items than this below min_ratio = needs a human
+GONE_STATUSES = (401, 403, 404, 410)   # WP: 401 = draft/private/trash (unauthenticated), 404 = deleted
+
+
+def _confirm_gone(ss, rest_base: str, gone: list[int], n_live: int) -> Optional[str]:
+    """None if WordPress confirms every missing item is unpublished, else the reason not to delete.
+    An outage shows up as 5xx/timeouts; a truncated listing as a 'missing' item that is still 200."""
+    if n_live == 0:
+        return "WordPress listed nothing"
+    if len(gone) > MAX_CONFIRM:
+        return f"{len(gone)} missing (> {MAX_CONFIRM} to confirm one by one)"
+    for pid in gone:
+        try:
+            code = ss.session.get(f"{ss.API}/{rest_base}/{pid}", params={"_fields": "id"},
+                                  timeout=30).status_code
+        except Exception as e:
+            return f"could not check id {pid}: {str(e)[:80]}"
+        if code not in GONE_STATUSES:
+            return f"id {pid} answered HTTP {code}, not unpublished"
+    return None
+
+
 class ReconcileIn(BaseModel):
     dry_run: bool = False
     min_ratio: float = Field(0.5, ge=0.0, le=1.0,
@@ -345,10 +367,15 @@ def reconcile(inp: ReconcileIn):
                 continue
             gone = [pid for pid in pages if pid not in live]
             report["checked"][folder] = {"bundle": len(pages), "live": len(live), "gone": len(gone)}
-            if len(live) < inp.min_ratio * len(pages):   # API outage / auth change: don't mass-delete
-                report["skipped_types"].append({"type": folder, "reason": f"only {len(live)} live vs "
-                                                f"{len(pages)} in bundle; refusing to delete"})
-                continue
+            if len(live) < inp.min_ratio * len(pages):
+                # Too few live items: an API outage, or editors replaced the content. Tell them
+                # apart by asking WordPress about each missing item individually.
+                why = _confirm_gone(ss, t["rest_base"], gone, len(live))
+                if why:
+                    report["skipped_types"].append({"type": folder, "reason": f"only {len(live)} live vs "
+                                                    f"{len(pages)} in bundle; {why}; refusing to delete"})
+                    continue
+                report["checked"][folder]["confirmed_individually"] = True
             doomed += [pages[pid] for pid in gone]
 
         if inp.dry_run:

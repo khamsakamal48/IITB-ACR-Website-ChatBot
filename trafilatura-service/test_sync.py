@@ -65,6 +65,8 @@ class FakeWP:
             EMPTY_URL: page_html("Empty Stub", "<p>Hi</p>"),
         }
         self.live_page_ids = None   # reconcile override
+        self.casestudy_live = []    # ids WordPress lists for the casestudy type
+        self.item_status = {}       # id -> HTTP status of GET {API}/<type>/<id> (default 404)
 
     def api_all(self, base, params=None):
         params = params or {}
@@ -74,11 +76,20 @@ class FakeWP:
                 return [{"id": i} for i in self.live_page_ids]
             since = params.get("modified_after")
             return [p for p in items if not since or p["modified"] > since]
+        if base == "casestudy" and not params.get("modified_after"):
+            return [{"id": i} for i in self.casestudy_live]
         return []
 
     def get(self, url, timeout=60, **kw):
         if url.endswith("/types"):
-            return Resp(data={"page": {"rest_base": "pages"}, "news": {"rest_base": "news"}})
+            return Resp(data={"page": {"rest_base": "pages"}, "news": {"rest_base": "news"},
+                              "casestudy": {"rest_base": "casestudy"}})
+        tail = url.rsplit("/", 1)[-1]
+        if "/wp-json/" in url and tail.isdigit():
+            st = self.item_status.get(int(tail), 404)
+            if isinstance(st, Exception):
+                raise st
+            return Resp(status=st)
         if url in self.html:
             return Resp(content=self.html[url])
         return Resp(status=404)
@@ -89,7 +100,7 @@ def client(tmp_path, monkeypatch):
     kb = tmp_path / "knowledge"
     kb.mkdir()
     shutil.copy(SRC / "index.md", kb / "index.md")
-    for sub in ("faq", "concepts", "sources/page", "sources/causes"):
+    for sub in ("faq", "concepts", "sources/page", "sources/causes", "sources/casestudy"):
         shutil.copytree(SRC / sub, kb / sub)
     monkeypatch.setenv("KB_DIR", str(kb))
     monkeypatch.setenv("KB_INDEX_DB", str(tmp_path / "idx.sqlite"))
@@ -160,11 +171,48 @@ def test_reconcile_deletes_unpublished_and_refuses_mass_delete(client):
     assert not (client.kb / "sources/page/young-faculty-fellowship.md").exists()
     assert "concepts/young-faculty-fellowship.md" in rep["stale_concepts"]
     client.wp.live_page_ids = [victim]                   # WP suddenly returns ~nothing
+    client.wp.item_status = {pid: 503 for pid in pages}  # ...and single-item lookups fail too
     rep = client.post("/kb/reconcile", headers=AUTH, json={}).json()
     assert rep["deleted"] == []
     assert any(s["type"] == "page" and "refusing" in s["reason"] for s in rep["skipped_types"])
     # a folder whose type vanished from WordPress is skipped too, never mass-deleted
     assert any(s["type"] == "causes" for s in rep["skipped_types"]) and (client.kb / "sources/causes").exists()
+
+
+def _casestudy_ids(client):
+    return {int(l.split(":")[1]) for p in (client.kb / "sources/casestudy").glob("*.md") if p.name != "index.md"
+            for l in p.read_text().splitlines() if l.startswith("post_id:")}
+
+
+def test_reconcile_deletes_replaced_items_when_wordpress_confirms_each_is_unpublished(client):
+    old = _casestudy_ids(client)
+    assert len(old) >= 3
+    client.wp.casestudy_live = [500001, 500002]          # editors replaced all case studies
+    client.wp.item_status = {i: 401 for i in old}       # WP's answer for draft/trash items
+    rep = client.post("/kb/reconcile", headers=AUTH, json={}).json()
+    assert not any(s["type"] == "casestudy" for s in rep["skipped_types"])
+    assert rep["checked"]["casestudy"]["confirmed_individually"] is True
+    assert len([d for d in rep["deleted"] if d.startswith("sources/casestudy/")]) == len(old)
+    assert _casestudy_ids(client) == set()
+
+
+@pytest.mark.parametrize("bad", [200, 503, TimeoutError("read timed out")])
+def test_reconcile_still_refuses_when_any_missing_item_is_not_confirmed_gone(client, bad):
+    old = sorted(_casestudy_ids(client))
+    client.wp.casestudy_live = [500001]
+    client.wp.item_status = {i: 404 for i in old} | {old[0]: bad}
+    rep = client.post("/kb/reconcile", headers=AUTH, json={}).json()
+    skip = [s for s in rep["skipped_types"] if s["type"] == "casestudy"]
+    assert skip and "refusing" in skip[0]["reason"]
+    assert _casestudy_ids(client) == set(old)
+
+
+def test_reconcile_refuses_when_wordpress_lists_nothing(client):
+    old = _casestudy_ids(client)
+    client.wp.item_status = {i: 404 for i in old}       # casestudy_live = []
+    rep = client.post("/kb/reconcile", headers=AUTH, json={}).json()
+    assert any(s["type"] == "casestudy" and "listed nothing" in s["reason"] for s in rep["skipped_types"])
+    assert _casestudy_ids(client) == old
 
 
 def test_sync_endpoints_need_token(client):
