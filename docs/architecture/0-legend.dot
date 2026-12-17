@@ -1,0 +1,11 @@
+digraph legend { 
+  graph [fontname="Inter", fontsize=11, nodesep=0.35, ranksep=0.55, pad=0.25,
+         newrank=true, compound=true, bgcolor="white"];
+  node  [fontname="Inter", fontsize=10, shape=box, style="rounded,filled",
+         color="#888888", penwidth=1, margin="0.14,0.07"];
+  edge  [fontname="Inter", fontsize=8.5, color="#444444", fontcolor="#333333",
+         arrowsize=0.7];
+
+  l [shape=plaintext, style="", label=<<TABLE BORDER="0" CELLSPACING="4" CELLPADDING="2">
+     <TR><TD COLSPAN="2" ALIGN="LEFT"><B>Legend</B></TD></TR><TR><TD BGCOLOR="#FFF4D6" BORDER="1" COLOR="#888888" WIDTH="26" HEIGHT="14"></TD><TD ALIGN="LEFT">People</TD></TR><TR><TD BGCOLOR="#E3F0FF" BORDER="1" COLOR="#888888" WIDTH="26" HEIGHT="14"></TD><TD ALIGN="LEFT">WordPress / website</TD></TR><TR><TD BGCOLOR="#FCE8E6" BORDER="1" COLOR="#888888" WIDTH="26" HEIGHT="14"></TD><TD ALIGN="LEFT">n8n workflow</TD></TR><TR><TD BGCOLOR="#E6F4EA" BORDER="1" COLOR="#888888" WIDTH="26" HEIGHT="14"></TD><TD ALIGN="LEFT">Knowledge service</TD></TR><TR><TD BGCOLOR="#F1E8FD" BORDER="1" COLOR="#888888" WIDTH="26" HEIGHT="14"></TD><TD ALIGN="LEFT">Data store (cylinder / folder)</TD></TR><TR><TD BGCOLOR="#EDEDED" BORDER="1" COLOR="#888888" WIDTH="26" HEIGHT="14"></TD><TD ALIGN="LEFT">Third-party service</TD></TR><TR><TD BGCOLOR="#FFFFFF" BORDER="1" COLOR="#888888" WIDTH="26" HEIGHT="14"></TD><TD ALIGN="LEFT">Offline maintainer tool</TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT"><FONT COLOR="#444444">━━  live chat request (numbered = order)</FONT></TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT"><FONT COLOR="#1A73E8">╍╍  scheduled / background update</FONT></TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT"><FONT COLOR="#444444">╍╍  optional / only some turns</FONT></TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT"><FONT COLOR="#7B1FA2">┈┈  evaluation (offline)</FONT></TD></TR><TR><TD COLSPAN="2" ALIGN="LEFT"><FONT COLOR="#B3261E">╍╍  blocked / fixed reply</FONT></TD></TR></TABLE>>];
+}

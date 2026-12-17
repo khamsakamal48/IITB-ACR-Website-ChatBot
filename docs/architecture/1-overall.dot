@@ -1,0 +1,95 @@
+digraph overall { rankdir=TB; 
+  graph [fontname="Inter", fontsize=11, nodesep=0.35, ranksep=0.55, pad=0.25,
+         newrank=true, compound=true, bgcolor="white"];
+  node  [fontname="Inter", fontsize=10, shape=box, style="rounded,filled",
+         color="#888888", penwidth=1, margin="0.14,0.07"];
+  edge  [fontname="Inter", fontsize=8.5, color="#444444", fontcolor="#333333",
+         arrowsize=0.7];
+
+  
+  subgraph cluster_users {
+    label=<<B>Users (internet)</B>>; labeljust=l; style="rounded,dashed"; color="#9E9E9E";
+    fillcolor="#FAFAFA"; bgcolor="#FAFAFA"; fontsize=10.5; margin=12;
+    
+    visitor [label=<<B>Website visitor</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">alumni, donors, CSR,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">families, students</FONT>>, fillcolor="#FFF4D6", shape=box];
+    team    [label=<<B>ACR team</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">UAT testers, FAQ owners,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">topic-page reviewers</FONT>>, fillcolor="#FFF4D6"];
+  
+  }
+  
+  subgraph cluster_wp {
+    label=<<B>acr.iitbombay.org (WordPress)</B>>; labeljust=l; style="rounded,dashed"; color="#9E9E9E";
+    fillcolor="#FAFAFA"; bgcolor="#FAFAFA"; fontsize=10.5; margin=12;
+    
+    widget [label=<<B>BravesChat widget + proxy</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">chat UI in the page;</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">keeps the webhook token</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">server-side</FONT>>, fillcolor="#E3F0FF"];
+    wpapi  [label=<<B>WordPress content + REST API</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">pages, news, awards, events,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">PDFs, donor rosters</FONT>>, fillcolor="#E3F0FF"];
+  
+  }
+  
+  subgraph cluster_server {
+    label=<<B>ACR server (self-hosted) — only the n8n webhooks are public</B>>; labeljust=l; style="rounded,bold"; color="#5F6368";
+    fillcolor="#FCFCFC"; bgcolor="#FCFCFC"; fontsize=10.5; margin=12;
+    
+    
+  subgraph cluster_n8n {
+    label=<<B>n8n (orchestration)</B>>; labeljust=l; style="rounded"; color="#E0A39C";
+    fillcolor="#FFF8F7"; bgcolor="#FFF8F7"; fontsize=10.5; margin=12;
+    
+      chat  [label=<<B>Chat workflow</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">checks → guardrails → agent</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">→ answer check → log</FONT>>, fillcolor="#FCE8E6"];
+      fb    [label=<<B>Feedback workflow</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">“Not a good answer”</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">+ export for eval</FONT>>, fillcolor="#FCE8E6"];
+      jobs  [label=<<B>Sync jobs</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">A: every 6 h (changed pages)</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">A2: nightly (unpublished)</FONT>>, fillcolor="#FCE8E6"];
+      judge [label=<<B>Eval judge</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">inactive between runs</FONT>>, fillcolor="#FCE8E6"];
+    
+  }
+    
+  subgraph cluster_kbs {
+    label=<<B>Knowledge service (FastAPI, localhost only)</B>>; labeljust=l; style="rounded"; color="#9CCBA8";
+    fillcolor="#F6FBF7"; bgcolor="#F6FBF7"; fontsize=10.5; margin=12;
+    
+      kbapi [label=<<B>/kb API</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">context · search · page · list</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">donors · check-answer</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">sync · reconcile · faq</FONT>>, fillcolor="#E6F4EA"];
+      bundle [label=<<B>Knowledge bundle</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">Markdown (OKF) files</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">FAQ · topic pages · site pages</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">git history = audit + rollback</FONT>>, shape=folder, fillcolor="#F1E8FD"];
+      fts    [label=<<B>Search index</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">SQLite FTS5 / BM25</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">rebuilt from the bundle</FONT>>, shape=cylinder, fillcolor="#F1E8FD"];
+    
+  }
+    pg [label=<<B>Postgres</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">chat memory (last 6 turns)</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">chat_logs: outcome, pages read,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">latency, feedback · rate limit</FONT>>, shape=cylinder, fillcolor="#F1E8FD"];
+  
+  }
+  
+  subgraph cluster_ext {
+    label=<<B>Third-party services</B>>; labeljust=l; style="rounded,dashed"; color="#9E9E9E";
+    fillcolor="#FAFAFA"; bgcolor="#FAFAFA"; fontsize=10.5; margin=12;
+    
+    or [label=<<B>OpenRouter (LLM gateway)</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">answers: gpt-6-luna</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">guardrails: gemini-3.5-flash-lite</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">judge: gpt-6.1-terra</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">no-training / no-retention providers</FONT>>, fillcolor="#EDEDED"];
+    m365 [label=<<B>Microsoft 365 Outlook</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">escalations to ACR office</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">sync / reconcile alerts</FONT>>, fillcolor="#EDEDED"];
+  
+  }
+  
+  subgraph cluster_dev {
+    label=<<B>Maintainer laptop (offline tools)</B>>; labeljust=l; style="rounded,dashed"; color="#9E9E9E";
+    fillcolor="#FFFFFF"; bgcolor="#FFFFFF"; fontsize=10.5; margin=12;
+    
+    faqx  [label=<<B>FAQ spreadsheet</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">faq_to_json.py → PUT /kb/faq</FONT>>, fillcolor="#FFFFFF"];
+    evalt [label=<<B>Evaluation tools</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">eval_v2.py · 200 rubric questions</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">results dashboard</FONT>>, fillcolor="#FFFFFF"];
+  
+  }
+
+  visitor -> widget [label="1  question"];
+  team -> widget [label="UAT chat + feedback", style=dashed];
+  widget -> chat [label="2  HTTPS webhook\n(auth header)", penwidth=1.6];
+  chat -> kbapi [label="3  context, tools,\nanswer check", penwidth=1.6];
+  chat -> or [label="4  guardrail + answer\nmodel calls", penwidth=1.6];
+  chat -> pg [label="5  memory, rate limit, log"];
+  chat -> m365 [label="6  escalation (with consent)", style=dashed];
+  widget -> fb [label="flag answer", style=dashed];
+  fb -> pg;
+  kbapi -> bundle; kbapi -> fts;
+  jobs -> kbapi [label="sync / reconcile", color="#1A73E8", fontcolor="#1A73E8", style=dashed];
+  wpapi -> kbapi [label="fetch changed pages", dir=back, color="#1A73E8", fontcolor="#1A73E8", style=dashed];
+  jobs -> m365 [label="alert on errors", color="#1A73E8", fontcolor="#1A73E8", style=dashed];
+  faqx -> kbapi [label="FAQ update", color="#1A73E8", fontcolor="#1A73E8", style=dashed];
+  evalt -> fb [label="test questions → chat; judge;\nflagged answers ← feedback export", lhead=cluster_n8n, color="#7B1FA2", fontcolor="#7B1FA2", style=dotted];
+  judge -> or [color="#7B1FA2", style=dotted];
+  {rank=same; visitor; team; evalt; faqx}
+  {rank=same; widget; wpapi}
+  {rank=same; chat; fb; jobs; judge}
+  {rank=same; kbapi; pg; or; m365}
+}

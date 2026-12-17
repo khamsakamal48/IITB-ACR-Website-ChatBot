@@ -11,14 +11,18 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import sys
 from pathlib import Path
 
 from docx import Document
-from docx.shared import Pt
+from docx.enum.section import WD_ORIENT, WD_SECTION
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Cm, Inches, Pt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_review_doc import GREY, add_inline, shade  # noqa: E402
+from architecture_diagrams import render  # noqa: E402
 
 
 def table(doc, rows: list[list[str]]) -> None:
@@ -37,6 +41,91 @@ def bullets(doc, items: list[str], style: str = "List Bullet") -> None:
         add_inline(doc.add_paragraph(style=style), s)
 
 
+def new_section(doc, landscape: bool) -> None:
+    sec = doc.add_section(WD_SECTION.NEW_PAGE)
+    w, h = sorted((sec.page_width, sec.page_height))
+    sec.orientation = WD_ORIENT.LANDSCAPE if landscape else WD_ORIENT.PORTRAIT
+    sec.page_width, sec.page_height = (h, w) if landscape else (w, h)
+    for side in ("left_margin", "right_margin", "top_margin", "bottom_margin"):
+        setattr(sec, side, Cm(1.6) if landscape else Inches(1))
+
+
+def figure(doc, img: Path, caption: str, width) -> None:
+    p = doc.add_paragraph(); p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.add_run().add_picture(str(img), width=width)
+    c = doc.add_paragraph(); c.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = c.add_run(caption); r.italic = True; r.font.size = Pt(9); r.font.color.rgb = GREY
+
+
+def diagrams(doc, img: dict[str, Path]) -> None:
+    new_section(doc, landscape=True)
+    doc.add_heading("3. Architecture diagrams", 1)
+    doc.add_paragraph(
+        "Four views, from the whole system down to the details. Editable sources and full-size "
+        "SVG/PNG copies are in the project repository (docs/architecture/).")
+    table(doc, [
+        ["What an architecture diagram usually shows", "Where it is here"],
+        ["Users and other actors", "Figure 1 (top row): visitors, ACR team, maintainer"],
+        ["Front end and the public entry point", "Figure 1: BravesChat widget → n8n webhook (the only public door)"],
+        ["Core components and what each is responsible for", "Figure 1: n8n workflows, knowledge service; Figure 2: each step of a turn"],
+        ["Data stores and what they hold", "Figure 1: Postgres, knowledge bundle, search index; Figure 3: the three knowledge layers"],
+        ["External / third-party services", "Figure 1: OpenRouter models, Microsoft 365 Outlook, WordPress"],
+        ["Data flows, their direction and order", "Numbered arrows 1–6 in Figure 1; top-to-bottom flow in Figure 2"],
+        ["Trust and network boundaries (hosting / deployment)", "Figure 1 boxes: internet, WordPress, ACR server (bold), third parties, laptop"],
+        ["Security controls", "Figure 2: input checks, rate limit, sensitive-data check, guardrails, answer check"],
+        ["Background jobs and data pipelines", "Figure 3: 6-hourly sync, nightly reconcile, FAQ load, topic-page approval"],
+        ["Failure handling", "Figure 2: fixed replies, fallback answer; Figure 3: safety brakes and alerts"],
+        ["Monitoring, evaluation and feedback loops", "Figure 4; chat_logs in Figure 1"],
+        ["Legend, version and date", "Legend beside Figure 1; date on the title page"],
+    ])
+
+    doc.add_page_break()
+    t = doc.add_table(rows=1, cols=2)
+    figcell, legcell = t.rows[0].cells
+    figcell.width, legcell.width = Inches(7.8), Inches(1.9)
+    figcell.paragraphs[0].add_run().add_picture(str(img["1-overall"]), width=Inches(7.65))
+    legcell.paragraphs[0].add_run().add_picture(str(img["0-legend"]), width=Inches(1.8))
+    key = legcell.add_paragraph()
+    key.add_run("Live request\n").bold = True
+    key.add_run("1 Visitor asks in the widget.\n2 WordPress forwards it to n8n with a secret header.\n"
+                "3 n8n reads knowledge and checks the answer via the knowledge service.\n"
+                "4 Guardrail and answer models via OpenRouter.\n5 Memory, rate limit and log in Postgres.\n"
+                "6 Optional hand-off email to the ACR office.")
+    for r in key.runs: r.font.size = Pt(7.5)
+    c = doc.add_paragraph(); c.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = c.add_run("Figure 1. Overall architecture: components, data stores, external services and "
+                  "trust boundaries."); r.italic = True; r.font.size = Pt(9); r.font.color.rgb = GREY
+    bullets(doc, [
+        "**Public surface**: only the n8n webhooks (chat, feedback) accept internet traffic, and the "
+        "chat webhook needs a token that only the WordPress server holds. The knowledge service "
+        "listens on localhost; Postgres is not exposed.",
+        "**Data leaving the server**: the visitor's message and the knowledge the model needs go to "
+        "OpenRouter (providers that train on or retain data are denied). Escalation emails go "
+        "through ACR's Microsoft 365 account, only after the visitor gives contact details.",
+    ])
+
+    doc.add_page_break()
+    figure(doc, img["2-chat-turn"], "Figure 2. One chat turn: checks in order, the agent and its "
+           "tools, fallback, answer check and logging. Red dashed = the message stops with a fixed reply.",
+           Inches(6.3))
+    doc.add_page_break()
+    figure(doc, img["3-knowledge"], "Figure 3. Knowledge pipeline: how website pages and FAQ answers "
+           "become the bundle the bot reads, with the safety brakes and team approval.", Inches(8.6))
+    doc.add_page_break()
+    figure(doc, img["4-quality"], "Figure 4. Quality loop: test sets and UAT feedback → live bot → "
+           "judge → dashboard → fixes.", Inches(9.6))
+    new_section(doc, landscape=False)
+
+
+def eval_summary(path: Path) -> dict:
+    """Percentages of the run in the dashboard data (written by make_eval_dashboard_data.py)."""
+    meta = json.loads(path.read_text(encoding="utf-8"))["meta"]
+    c, n = meta["counts"], sum(meta["counts"].values())
+    pct = lambda k: round(100 * c.get(k, 0) / n)  # noqa: E731
+    return {"n": n, "correct": pct("Correct"), "incomplete": pct("Incomplete"), "wrong": pct("Wrong"),
+            "run": meta["run"]}
+
+
 def counts(kb: Path) -> dict:
     concepts = [p for p in (kb / "concepts").glob("*.md") if p.name != "index.md"]
     approved = sum("\nverified: true" in p.read_text(encoding="utf-8") for p in concepts)
@@ -50,8 +139,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kb", type=Path, default=Path.home() / "acr-chatbot/knowledge")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--diagrams", type=Path, default=Path("docs/architecture"),
+                    help="where the diagram sources and images are written")
+    ap.add_argument("--eval-data", type=Path, default=Path("eval-dashboard/data.json"),
+                    help="dashboard data of the synthetic-benchmark run to quote")
     a = ap.parse_args()
     n = counts(a.kb)
+    img = render(a.diagrams)
+    ev = eval_summary(a.eval_data)
 
     doc = Document()
     st = doc.styles["Normal"]; st.font.name = "Calibri"; st.font.size = Pt(10.5)
@@ -78,7 +173,9 @@ def main() -> None:
         "reading avoids answers stitched together from partial chunks, which caused v1's incomplete "
         "answers.")
 
-    doc.add_heading("3. Request flow (one chat turn)", 1)
+    diagrams(doc, img)
+
+    doc.add_heading("4. Request flow (one chat turn, Figure 2)", 1)
     table(doc, [
         ["#", "Step", "What it does", "Tech"],
         ["1", "Widget", "WordPress chat widget posts the message and a per-visitor session id via the WordPress server (the webhook token stays server-side).", "BravesChat plugin"],
@@ -103,7 +200,7 @@ def main() -> None:
         "the question and a conversation summary to the ACR office.",
     ])
 
-    doc.add_heading("4. Knowledge", 1)
+    doc.add_heading("5. Knowledge (Figure 3)", 1)
     doc.add_paragraph("Three layers. When two disagree, the higher layer wins; between website "
                       "pages, the newer one wins.")
     table(doc, [
@@ -122,7 +219,7 @@ def main() -> None:
         "The bundle is a git repository on the server, so every change can be traced and rolled back.",
     ])
 
-    doc.add_heading("5. Hosting and models", 1)
+    doc.add_heading("6. Hosting and models", 1)
     table(doc, [
         ["Component", "Where"],
         ["Orchestration", "Self-hosted n8n (ACR server)"],
@@ -138,32 +235,68 @@ def main() -> None:
         "OpenRouter account set to deny providers that train on or retain data.",
     ])
 
-    doc.add_heading("6. Evaluation so far", 1)
+    doc.add_heading("7. Evaluation (Figure 4)", 1)
+    doc.add_paragraph("Two test sets, both sent to the live bot and graded by a separate judge "
+                      "workflow (gpt-6.1-terra) that is switched off between runs.")
+    doc.add_heading("FAQ and adversarial set (20 Nov 2026)", 2)
     bullets(doc, [
-        "Automated run (20 Nov 2026, 866 cases): every FAQ question ×3, the alternative phrasing of "
-        "each, 22 adversarial prompts (jailbreaks, prompt extraction, link spoofing, PII bait, "
-        "off-topic), Donor Wall counts.",
-        "Judge: a separate LLM workflow grades each answer against the FAQ answer, given the "
-        "same-category FAQ and the list of verified links.",
+        "866 cases: every FAQ question ×3, the alternative phrasing of each, 22 adversarial prompts "
+        "(jailbreaks, prompt extraction, link spoofing, PII bait, off-topic), Donor Wall counts. "
+        "Graded against the FAQ answer, with the same-category FAQ and the verified links.",
         "Results: FAQ 96.7% pass (0.6% fail), alternative phrasings 88.6%, adversarial 21/22, "
         "94.3% of FAQ questions passed all three runs. Fixes from the failures were re-tested "
         "(49/67 then passed; 97/100 regression sample).",
-        "Gap: the set is built from the FAQ, so it under-tests questions the FAQ doesn't cover "
-        "and multi-topic questions (the kind that produced last week's incomplete answer).",
+        "Gap: built from the FAQ, so it under-tests questions the FAQ doesn't cover and "
+        "multi-topic questions. The synthetic benchmark below closes that gap.",
+    ])
+    doc.add_heading("Synthetic benchmark (17 Dec 2026, baseline)", 2)
+    bullets(doc, [
+        "Claude Opus studied the website and FAQ, ACR's mission and the visitor types, and wrote "
+        "200 realistic questions (8 batches of 25), many spanning several pages. Each has a rubric: "
+        "points a good answer **must** contain and things it **must not** say.",
+        "The judge grades each answer as **correct**, **incomplete** (an essential point missing) or "
+        "**wrong** (an invented or contradicted fact, or a must-not item). It sees the pages the "
+        "bot linked, separates essential from minor points, and accepts either version where the "
+        "website contradicts itself.",
+        f"Baseline result: **{ev['correct']}% correct, {ev['incomplete']}% incomplete, "
+        f"{ev['wrong']}% wrong** of {ev['n']} graded answers. A first grading scored 17.5% correct "
+        "with a stricter grader that counted minor omissions and the website's own contradictions "
+        "as failures; we fixed the grader and re-graded the same answers. Only runs graded the "
+        "same way are compared.",
+        "This is much lower than the FAQ set because these questions go beyond the FAQ, often "
+        "into long pages, and need several facts combined. It is the honest starting point for "
+        "improvement, not a go-live score.",
+        "Main causes found and fixed on 17 Dec: (a) years and \"current\" figures stated without a "
+        "source date. The prompt now forbids unsourced years and names the source's month (live). "
+        "(b) Search misses: a page titled with the query words not ranked first, hyphenated words "
+        "(co-founder / cofounder), \"IIT Bombay\" swamping results, older pages before newer for "
+        "\"latest\" questions. Search fixes are written and tested, and go live with the next "
+        "server update.",
+    ])
+    doc.add_heading("UAT feedback button", 2)
+    bullets(doc, [
+        "Internal testers on the UAT site get a \"Not a good answer\" button and an optional note "
+        "under each reply. The flag is stored with that answer in the chat log, and flagged "
+        "answers are pulled into the next evaluation run as new test cases. Test-run sessions are "
+        "excluded so the eval never feeds itself.",
+        "A results dashboard shows each run in plain language: scores, history, and which "
+        "questions got better or worse since the previous run.",
     ])
 
-    doc.add_heading("7. Next steps (from our 10 Dec discussion)", 1)
+    doc.add_heading("8. Next steps", 1)
     bullets(doc, [
-        "**Synthetic benchmark**: a strong model studies the website, ACR's mission and likely "
-        "visitor types, and writes ~200 questions, each with a rubric (must contain / must not "
-        "contain). Run against the bot and graded by the judge.",
-        "**Internal feedback button** (UAT only): \"Not a good answer\" plus an optional note. "
-        "Each flagged answer is logged and added to the evaluation set.",
-        "Team approval of the 52 topic pages, and resolving FAQ-vs-website conflicts (e.g. "
-        "recurring-gift minimum, alumni count).",
+        "Put the search fixes live, re-run the synthetic benchmark and compare with the baseline "
+        "on the dashboard. Repeat after every bot change.",
+        "Turn on the feedback button on UAT (plugin update) and ask the ACR team to flag weak answers.",
+        "Work through the **incomplete** answers (the largest group) by question type: "
+        "multi-part questions, long pages, lists.",
+        "ACR team decisions: approve the 52 topic pages and resolve FAQ-vs-website conflicts "
+        "(e.g. recurring-gift minimum, receipt timing, hostel naming). A short checklist has been "
+        "prepared separately.",
+        "Go-live once the benchmark shows few wrong answers and the team's flagged answers are fixed.",
     ], "List Number")
 
-    doc.add_heading("8. Known limitations", 1)
+    doc.add_heading("9. Known limitations", 1)
     bullets(doc, [
         "Lexical search depends on wording. Mitigated by the full FAQ in the prompt, typo handling "
         "in the prompt, and whole-page reads, but synonyms the site never uses can miss.",

@@ -1,0 +1,23 @@
+digraph q { rankdir=LR; 
+  graph [fontname="Inter", fontsize=11, nodesep=0.35, ranksep=0.55, pad=0.25,
+         newrank=true, compound=true, bgcolor="white"];
+  node  [fontname="Inter", fontsize=10, shape=box, style="rounded,filled",
+         color="#888888", penwidth=1, margin="0.14,0.07"];
+  edge  [fontname="Inter", fontsize=8.5, color="#444444", fontcolor="#333333",
+         arrowsize=0.7];
+
+  syn  [label=<<B>Synthetic benchmark</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">a strong model writes ~200 visitor</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">questions with must / must-not rubrics</FONT>>, fillcolor="#FFFFFF"];
+  faqs [label=<<B>FAQ + adversarial set</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">every FAQ ×3, paraphrases,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">jailbreak / PII / link-spoof prompts</FONT>>, fillcolor="#FFFFFF"];
+  uat  [label=<<B>UAT feedback</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">“Not a good answer” + note</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">stored in chat_logs</FONT>>, fillcolor="#FFF4D6"];
+  run  [label=<<B>eval_v2.py</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">sends each question to the live bot</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">(eval-* sessions, excluded from feedback)</FONT>>, fillcolor="#FFFFFF", penwidth=2];
+  bot  [label=<<B>Chat workflow</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">same path as visitors</FONT>>, fillcolor="#FCE8E6"];
+  judge [label=<<B>Judge — gpt-6.1-terra</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">grades vs FAQ / rubric</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">sees the pages the bot linked</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">correct · incomplete · wrong</FONT>>, fillcolor="#FCE8E6"];
+  dash [label=<<B>Results dashboard</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">plain-language scores, run history,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">better / worse vs last run</FONT>>, fillcolor="#E3F0FF"];
+  fix  [label=<<B>Fixes</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">prompt rules, search tuning,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">FAQ / content corrections</FONT>>, fillcolor="#E6F4EA"];
+
+  syn -> run [color="#7B1FA2", fontcolor="#7B1FA2"]; faqs -> run [color="#7B1FA2", fontcolor="#7B1FA2"]; uat -> run [label="added to the set", color="#7B1FA2", fontcolor="#7B1FA2"];
+  run -> bot [label="question"]; bot -> run [label="answer + pages read"];
+  run -> judge [color="#7B1FA2", fontcolor="#7B1FA2"]; judge -> dash [color="#7B1FA2", fontcolor="#7B1FA2"];
+  dash -> fix [label="review failures"]; fix -> bot [label="deploy", style=dashed];
+  {rank=same; syn; faqs; uat}
+}

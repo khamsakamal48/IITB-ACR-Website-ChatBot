@@ -1,0 +1,47 @@
+digraph turn { rankdir=TB; ordering=out; 
+  graph [fontname="Inter", fontsize=11, nodesep=0.35, ranksep=0.55, pad=0.25,
+         newrank=true, compound=true, bgcolor="white"];
+  node  [fontname="Inter", fontsize=10, shape=box, style="rounded,filled",
+         color="#888888", penwidth=1, margin="0.14,0.07"];
+  edge  [fontname="Inter", fontsize=8.5, color="#444444", fontcolor="#333333",
+         arrowsize=0.7];
+
+  node [width=2.6];
+  in    [label=<<B>Message from widget</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">text + session id + msg id</FONT>>, fillcolor="#E3F0FF"];
+  valid [label=<<B>Input checks</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">1–1000 chars, session id</FONT>>, fillcolor="#FCE8E6"];
+  rate  [label=<<B>Rate limit</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">≤ 20 messages / session / 10 min</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">(Postgres)</FONT>>, fillcolor="#FCE8E6"];
+  pii   [label=<<B>Sensitive-data check</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">pattern match, no LLM: card, PAN,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">Aadhaar, IBAN, passport, SSN</FONT>>, fillcolor="#FCE8E6"];
+  guard [label=<<B>Guardrails</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">jailbreak + NSFW, threshold 0.8</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">gemini-3.5-flash-lite</FONT>>, fillcolor="#FCE8E6"];
+  ctx   [label=<<B>Knowledge context</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">approved topic index + every</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">FAQ answer (~32K tokens, cacheable)</FONT>>, fillcolor="#E6F4EA"];
+  agent [label=<<B>AI Agent — gpt-6-luna</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">system-prompt rules · ≤ 6 iterations</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">aim ≤ 3 tool calls · 6-turn memory</FONT>>, fillcolor="#FCE8E6", penwidth=2];
+  fall  [label=<<B>Fallback answer</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">tool-less call on the prompt knowledge</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">if the agent errors / hits step limit</FONT>>, fillcolor="#FFF4D6"];
+  check [label=<<B>Answer check</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">drop links/emails not on allow-list or</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">not in knowledge; phones not in</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">knowledge or this turn's tool results</FONT>>, fillcolor="#E6F4EA"];
+  out   [label=<<B>Reply to widget</B>>, fillcolor="#E3F0FF"];
+  log   [label=<<B>Log turn</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">question, answer, outcome, pages read,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">tool calls, latency, model, KB version</FONT>>, shape=cylinder, fillcolor="#F1E8FD"];
+
+  subgraph cluster_tools {
+    label=<<B>Agent tools</B>>; style="rounded,dashed"; color="#9CCBA8"; bgcolor="#F6FBF7"; labeljust=l;
+    node [width=1.9, fillcolor="#E6F4EA"];
+    t1 [label=<<B>search_knowledge</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">BM25, top 8 pages</FONT>>];
+    t2 [label=<<B>read_page</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">whole page, paged</FONT>>];
+    t3 [label=<<B>browse_folder</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">list awards, events …</FONT>>];
+    t4 [label=<<B>find_donors</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">exact filter + count</FONT>>];
+    t5 [label=<<B>Escalate to ACR Team</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">name, email, phone →</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">Outlook email</FONT>>, fillcolor="#EDEDED"];
+  }
+
+  bad [label=<<B>Fixed polite reply</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">invalid · rate-limited · sensitive data</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">blocked · error</FONT>>, fillcolor="#FDECEA", color="#B3261E", fontcolor="#B3261E"];
+
+  in -> valid -> rate -> pii -> guard -> ctx -> agent;
+  agent -> check [label="answer"];
+  agent -> fall [label="error / step limit", style=dashed];
+  fall -> check;
+  check -> out -> log;
+  agent -> t1 [dir=both]; agent -> t2 [dir=both]; agent -> t3 [dir=both];
+  agent -> t4 [dir=both]; agent -> t5 [style=dashed];
+  valid -> bad [label="fails", color="#B3261E", fontcolor="#B3261E", style=dashed];
+  rate -> bad [label="over limit", color="#B3261E", fontcolor="#B3261E", style=dashed];
+  pii -> bad [label="found — never sent to a model", color="#B3261E", fontcolor="#B3261E", style=dashed];
+  guard -> bad [label="flagged", color="#B3261E", fontcolor="#B3261E", style=dashed];
+  bad -> out [color="#B3261E", fontcolor="#B3261E", style=dashed];
+  {rank=same; guard; bad}
+}

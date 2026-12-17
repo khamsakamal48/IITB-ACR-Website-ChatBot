@@ -1,0 +1,58 @@
+digraph kb { rankdir=TB; 
+  graph [fontname="Inter", fontsize=11, nodesep=0.35, ranksep=0.55, pad=0.25,
+         newrank=true, compound=true, bgcolor="white"];
+  node  [fontname="Inter", fontsize=10, shape=box, style="rounded,filled",
+         color="#888888", penwidth=1, margin="0.14,0.07"];
+  edge  [fontname="Inter", fontsize=8.5, color="#444444", fontcolor="#333333",
+         arrowsize=0.7];
+
+  
+  subgraph cluster_src {
+    label=<<B>Sources</B>>; labeljust=l; style="rounded,dashed"; color="#9E9E9E";
+    fillcolor="#FAFAFA"; bgcolor="#FAFAFA"; fontsize=10.5; margin=12;
+    
+    wp  [label=<<B>WordPress</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">pages, news, awards, events,</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">PDFs, donor rosters</FONT>>, fillcolor="#E3F0FF"];
+    faq [label=<<B>FAQ spreadsheet</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">written by the ACR team</FONT>>, fillcolor="#FFF4D6"];
+  
+  }
+  
+  subgraph cluster_proc {
+    label=<<B>Processing (knowledge service, triggered by n8n)</B>>; labeljust=l; style="rounded,dashed"; color="#9E9E9E";
+    fillcolor="#FAFAFA"; bgcolor="#FAFAFA"; fontsize=10.5; margin=12;
+    
+    sync [label=<<B>Sync — every 6 h</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">REST API modified_after watermark</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">HTML/PDF → Markdown (trafilatura)</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">overwrite one file per item</FONT>>, fillcolor="#FCE8E6"];
+    rec  [label=<<B>Reconcile — nightly</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">remove unpublished pages</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">rebuild Donor Wall roster</FONT>>, fillcolor="#FCE8E6"];
+    brake [label=<<B>Safety brakes</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">refuse deletion if WP returns &lt; 50 %</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">refuse Donor Wall shrink below 80 %</FONT>>, fillcolor="#FDECEA", color="#B3261E"];
+    faqj [label=<<B>FAQ load</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">faq_to_json.py → PUT /kb/faq</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">(manual, per FAQ change)</FONT>>, fillcolor="#FFFFFF"];
+    draft [label=<<B>Topic-page drafting</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">AI drafts cross-page summaries</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">from site + FAQ</FONT>>, fillcolor="#FFFFFF"];
+  
+  }
+  
+  subgraph cluster_store {
+    label=<<B>Knowledge bundle (git repository on the server)</B>>; labeljust=l; style="rounded"; color="#B39DDB";
+    fillcolor="#FBF8FE"; bgcolor="#FBF8FE"; fontsize=10.5; margin=12;
+    
+    l1 [label=<<B>Layer 1 — FAQ</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">always in the prompt</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">highest authority</FONT>>, shape=folder, fillcolor="#F1E8FD"];
+    l2 [label=<<B>Layer 2 — Topic pages</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">served only when verified: true</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">marked stale when a source changes</FONT>>, shape=folder, fillcolor="#F1E8FD"];
+    l3 [label=<<B>Layer 3 — Website pages</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">one Markdown file per item</FONT><BR/><FONT POINT-SIZE="8" COLOR="#555555">YAML header: type, url, modified</FONT>>, shape=folder, fillcolor="#F1E8FD"];
+  
+  }
+  idx [label=<<B>FTS5 search index</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">reindexed after each write</FONT>>, shape=cylinder, fillcolor="#F1E8FD"];
+  bot [label=<<B>Chat agent</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">prompt context + tools</FONT>>, fillcolor="#FCE8E6"];
+  team [label=<<B>ACR team review</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">approve / edit topic pages</FONT>>, fillcolor="#FFF4D6"];
+  alert [label=<<B>Outlook alert</B><BR/><FONT POINT-SIZE="8" COLOR="#555555">sync errors, refusals</FONT>>, fillcolor="#EDEDED"];
+
+  wp -> sync [color="#1A73E8", fontcolor="#1A73E8"]; wp -> rec [color="#1A73E8", fontcolor="#1A73E8"];
+  sync -> l3 [label="git commit"]; rec -> brake; brake -> l3 [label="git commit"];
+  faq -> faqj -> l1;
+  l3 -> draft [style=dashed]; l1 -> draft [style=dashed];
+  draft -> team [label="for review"]; team -> l2 [label="verified: true"];
+  sync -> l2 [label="mark stale", style=dashed];
+  l1 -> idx; l2 -> idx; l3 -> idx;
+  l1 -> bot [label="every turn"]; idx -> bot [label="search"]; l3 -> bot [label="read whole page"];
+  sync -> alert [style=dashed, color="#1A73E8", fontcolor="#1A73E8"]; brake -> alert [style=dashed, color="#1A73E8", fontcolor="#1A73E8"];
+  {rank=same; wp; faq}
+  {rank=same; sync; rec; faqj}
+  {rank=same; l1; l2; l3}
+  {rank=same; idx; draft}
+}
