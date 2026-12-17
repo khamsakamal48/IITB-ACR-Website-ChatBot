@@ -20,6 +20,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import sqlite3
@@ -171,11 +172,25 @@ def _stem(w: str) -> str:
     return w[:max(4, len(w) - 3)]
 
 
+def _in_title(t: str, title: str) -> bool:
+    tw = [_stem(w) for w in re.findall(r"\w+", (title or "").lower().replace("-", ""))]
+    st = _stem(t.replace("-", ""))
+    return any(x.startswith(st) or st.startswith(x) for x in tw if len(x) >= 3)
+
+
 def title_hits(title: str, q: str) -> int:
     """How many query words appear in the page title (loose plural/suffix match)."""
-    tw = [_stem(w) for w in re.findall(r"\w+", (title or "").lower().replace("-", ""))]
-    return sum(any(x.startswith(_stem(t.replace("-", ""))) or _stem(t.replace("-", "")).startswith(x)
-                   for x in tw if len(x) >= 3) for t in query_terms(q))
+    return sum(_in_title(t, title) for t in query_terms(q))
+
+
+def _idf(con: sqlite3.Connection, terms: list[str]) -> dict:
+    """Rare words weigh more: "wings" (a few pages) vs "student" (hundreds)."""
+    n = con.execute("SELECT count(*) FROM docs").fetchone()[0] or 1
+    out = {}
+    for t in terms:
+        df = con.execute("SELECT count(*) FROM docs WHERE docs MATCH ?", (_fts_term(t),)).fetchone()[0]
+        out[t] = math.log((n + 1) / (df + 1))
+    return out
 
 
 def query_passes(q: str) -> list[str]:
@@ -498,7 +513,28 @@ def search(q: str = Query(..., min_length=2), type: Optional[str] = None,
            " snippet(docs, 3, '**', '**', ' … ', 18) AS snip"
            f" FROM docs WHERE {' AND '.join(where)} ORDER BY score LIMIT ?")
     seen, hits = set(), []
+    terms = query_terms(q)
     with db() as con:
+        # Pass -1: pages whose TITLE carries two or more of the visitor's words ("WINGS
+        # Scholarships" for a long WINGS question). Long PDFs contain nearly every word of a
+        # long question and would otherwise fill the strict pass before any titled page.
+        if terms:
+            tq = "title : (" + " OR ".join(_fts_term(t) for t in terms) + ")"
+            need = min(2, len(terms))
+            idf = _idf(con, terms)
+            recent = bool(RECENT & set(re.findall(r"\w+", q.lower())))
+            titled = []
+            for r in con.execute(sql, [tq, *args, 80]).fetchall():
+                matched = [t for t in terms if _in_title(t, r[1])]
+                if len(matched) >= need:
+                    w = round(sum(idf[t] for t in matched), 1)
+                    tie = -int(re.sub(r"\D", "", r[4] or "")[:8] or 0) if recent else r[7] * TIER_BOOST.get(r[6], 1.0)
+                    titled.append((-w, tie, r[7] * TIER_BOOST.get(r[6], 1.0), r))
+            for _w, _tie, sc, r in sorted(titled, key=lambda x: (x[0], x[1]))[:3]:
+                seen.add(r[0])
+                hits.append({"path": r[0], "title": r[1], "description": r[2], "url": r[3] or None,
+                             "modified": r[4] or None, "type": r[5], "tier": r[6],
+                             "snippet": r[8], "_score": sc, "_pass": -1})
         for pass_no, fq in enumerate(query_passes(q)):
             if len(hits) >= limit:
                 break
