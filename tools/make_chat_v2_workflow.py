@@ -64,7 +64,10 @@ nodes = [
   "parameters": {"mode": "manual", "options": {}, "assignments": {"assignments": [
     {"id": "a1", "name": "chatInput", "type": "string", "value": "={{ String($json.body?.chatInput ?? '').trim() }}"},
     {"id": "a2", "name": "sessionId", "type": "string", "value": "={{ String($json.body?.sessionId ?? '').trim().slice(0, 100) }}"},
-    {"id": "a3", "name": "startedAt", "type": "number", "value": "={{ Date.now() }}"}]}}},
+    {"id": "a3", "name": "startedAt", "type": "number", "value": "={{ Date.now() }}"},
+    # Per-turn id returned to the widget and stored in chat_logs.msg_id; the feedback workflow
+    # (C-v2-feedback.json) matches on msg_id + session_id.
+    {"id": "a4", "name": "msgId", "type": "string", "value": "={{ String($execution.id) }}"}]}}},
  {"id": "valid", "name": "Valid Input?", "type": "n8n-nodes-base.if", "typeVersion": 2.2, "position": [-760, 300],
   "parameters": {"options": {}, "conditions": {"options": {"caseSensitive": True, "leftValue": "", "typeValidation": "loose", "version": 2},
     "combinator": "and", "conditions": [
@@ -162,12 +165,12 @@ nodes = [
  reply("Reply: Blocked", "blocked", "I can only help with questions about IIT Bombay alumni, giving and ACR programmes. Could you rephrase your question?", [140, 200], flags="$json"),
  reply("Reply: Error", "error", "Sorry, I'm having trouble answering right now. Please try again in a moment, or write to us at dean.acr.office@iitbombay.org.", [760, 140]),
  {"id": "respond", "name": "Respond to Widget", "type": "n8n-nodes-base.respondToWebhook", "typeVersion": 1.4, "position": [1040, 200],
-  "parameters": {"respondWith": "json", "responseBody": "={{ { output: $json.output } }}", "options": {}}},
+  "parameters": {"respondWith": "json", "responseBody": "={{ { output: $json.output, msgId: " + P + ".msgId } }}", "options": {}}},
  {"id": "log", "name": "Log Chat", "type": "n8n-nodes-base.postgres", "typeVersion": 2.6, "position": [1260, 200],
   "credentials": PG_CRED, "onError": "continueRegularOutput",
   "parameters": {"operation": "executeQuery",
-    "query": "INSERT INTO chat_logs (session_id, question, answer, outcome, guard_flags, sanitized, tool_calls, pages_read, latency_ms, model, kb_version) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, ARRAY(SELECT jsonb_array_elements_text($8::jsonb)), $9, $10, $11);",
-    "options": {"queryReplacement": "={{ [ $json.session_id || 'unknown', $json.question || '', $json.output, $json.outcome, JSON.stringify($json.guard_flags ?? null), JSON.stringify($json.sanitized ?? null), $json.tool_calls ?? 0, JSON.stringify($json.pages_read ?? []), $json.latency_ms ?? null, $json.model ?? null, $json.kb_version ?? null ] }}"}}},
+    "query": "INSERT INTO chat_logs (session_id, question, answer, outcome, guard_flags, sanitized, tool_calls, pages_read, latency_ms, model, kb_version, msg_id) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, ARRAY(SELECT jsonb_array_elements_text($8::jsonb)), $9, $10, $11, $12);",
+    "options": {"queryReplacement": "={{ [ $json.session_id || 'unknown', $json.question || '', $json.output, $json.outcome, JSON.stringify($json.guard_flags ?? null), JSON.stringify($json.sanitized ?? null), $json.tool_calls ?? 0, JSON.stringify($json.pages_read ?? []), $json.latency_ms ?? null, $json.model ?? null, $json.kb_version ?? null, " + P + ".msgId ] }}"}}},
 ]
 conn = {
  "Webhook": {"main": [[{"node": "Prepare Input", "type": "main", "index": 0}]]},

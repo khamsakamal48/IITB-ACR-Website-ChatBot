@@ -231,3 +231,11 @@ def test_links_and_emails_must_exist_in_the_knowledge(client):
     assert "[this](https://acr.iitbombay.org/brand-new-page/)" in text                # seen in a tool result this turn
     assert "givingback@iitbacr.com" in text and "udaan-team@iitbombay.org" not in text
     assert set(removed) == {"https://acr.iitbombay.org/causes/udaan/", "udaan-team@iitbombay.org"}
+
+
+def test_search_terms_hyphen_title_and_recency():
+    import knowledge as k
+    assert k.query_passes("co-founder")[0] == '("co founder" OR "cofounder")'
+    assert "latest" not in k.query_terms("latest newsletter")
+    assert k.title_hits("WINGS Scholarships", "WINGS scholarship amount") == 2
+    assert k.title_hits("Fund Utilization Report 2016-17", "WINGS scholarship amount") == 0

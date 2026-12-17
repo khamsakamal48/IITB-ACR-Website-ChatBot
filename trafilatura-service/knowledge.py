@@ -148,21 +148,41 @@ def reindex_all() -> int:
 STOPWORDS = set("""a an and are as at be been being but by can could did do does for from had has
 have how i if in into is it its me my of on or our please so tell that the their them there these
 they this to was we were what when where which who whom whose why will with would you your about
-any anyone give get got know need want received receive won win""".split())
+any anyone give get got know need want received receive won win
+iit iitb bombay""".split())   # every page is about IIT Bombay: no signal
+RECENT = {"latest", "current", "currently", "recent", "recently", "newest", "upcoming", "now", "today"}
 
 
 def query_terms(q: str) -> list[str]:
     """Visitors type sentences; keep only the content words."""
-    words = [t for t in re.findall(r"\w+", q.lower()) if len(t) > 1]
-    terms = [t for t in words if t not in STOPWORDS] or words
+    words = [t for t in re.findall(r"\w+(?:-\w+)*", q.lower()) if len(t) > 1]
+    terms = [t for t in words if t not in STOPWORDS and t not in RECENT] or words
     return list(dict.fromkeys(terms))[:12]
+
+
+def _fts_term(t: str) -> str:
+    """A hyphenated word matches both spellings: "co-founder" finds "co founder" and "cofounder"."""
+    if "-" in t:
+        return f'("{t.replace("-", " ")}" OR "{t.replace("-", "")}")'
+    return f'"{t}"'
+
+
+def _stem(w: str) -> str:
+    return w[:max(4, len(w) - 3)]
+
+
+def title_hits(title: str, q: str) -> int:
+    """How many query words appear in the page title (loose plural/suffix match)."""
+    tw = [_stem(w) for w in re.findall(r"\w+", (title or "").lower().replace("-", ""))]
+    return sum(any(x.startswith(_stem(t.replace("-", ""))) or _stem(t.replace("-", "")).startswith(x)
+                   for x in tw if len(x) >= 3) for t in query_terms(q))
 
 
 def query_passes(q: str) -> list[str]:
     """Pass 1: pages matching all terms or all-but-one, ranked together by BM25 (one
     stray word in a visitor's sentence must not hide the right page; full matches
     still score higher). Pass 2: any term, to fill up."""
-    terms = [f'"{t}"' for t in query_terms(q)]
+    terms = [_fts_term(t) for t in query_terms(q)]
     if not terms:
         return []
     if len(terms) >= 3:
@@ -488,9 +508,16 @@ def search(q: str = Query(..., min_length=2), type: Optional[str] = None,
                 seen.add(r[0])
                 hits.append({"path": r[0], "title": r[1], "description": r[2], "url": r[3] or None,
                              "modified": r[4] or None, "type": r[5], "tier": r[6],
-                             "snippet": r[8], "_score": r[7] * TIER_BOOST.get(r[6], 1.0),
+                             "snippet": r[8],
+                             # bm25 is negative: bigger magnitude = better. A page titled with the
+                             # visitor's words ("WINGS Scholarships") beats long PDFs that only mention them.
+                             "_score": r[7] * TIER_BOOST.get(r[6], 1.0) * (1 + 0.5 * title_hits(r[1], q)),
                              "_pass": pass_no})
-    hits.sort(key=lambda h: (h["_pass"], h["_score"]))
+    if RECENT & set(re.findall(r"\w+", q.lower())):
+        # "latest newsletter": among equally relevant matches, newest first
+        hits.sort(key=lambda h: (h["_pass"], -int(re.sub(r"\D", "", h["modified"] or "")[:8] or 0)))
+    else:
+        hits.sort(key=lambda h: (h["_pass"], h["_score"]))
     for h in hits:
         h.pop("_score"); h.pop("_pass")
     return {"query": q, "results": hits[:limit]}
